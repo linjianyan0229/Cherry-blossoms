@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.private/
+backups/
+*.tar.gz
+*.zip
+playwright-report/
+test-results/
+/data/
+.DS_Store
+npm-debug.log*

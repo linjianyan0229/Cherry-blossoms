@@ -1,0 +1,35 @@
+services:
+  onebot-console:
+    image: ${CONSOLE_IMAGE:-ghcr.io/linjianyan0229/cherry-blossoms:latest}
+    environment:
+      UPDATE_STATE_DIR: /app/updates
+    depends_on:
+      updater:
+        condition: service_healthy
+
+  updater:
+    image: ${UPDATER_IMAGE:-ghcr.io/linjianyan0229/cherry-blossoms-updater:v0.0.1}
+    build:
+      context: .
+      target: updater
+    container_name: onebot11-web-console-updater
+    restart: unless-stopped
+    environment:
+      UPDATE_STATE_DIR: /updates
+      DOCKER_CONFIG: /tmp/docker-config
+    volumes:
+      - update-state:/updates
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/deployment:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 11m
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=JSON.parse(require('fs').readFileSync('/updates/status.json'));process.exit(Date.now()-Date.parse(s.heartbeat_at)<45000?0:1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
