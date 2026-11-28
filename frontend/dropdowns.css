@@ -1,0 +1,84 @@
+/* Shared dropdown contract. Keep appearance here; page CSS only controls layout. */
+:root {
+  --dropdown-control-height: 36px;
+  --dropdown-radius: 9px;
+  --dropdown-menu-radius: 12px;
+  --dropdown-font-size: 12px;
+}
+html .app-select { width: 100%; min-width: 0; max-width: 100%; font-family: inherit; }
+html .app-select .el-select__wrapper {
+  min-height: var(--dropdown-control-height);
+  padding: 4px 11px;
+  gap: 8px;
+  border-radius: var(--dropdown-radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 0 0 1px var(--color-border-strong) inset;
+  font-size: var(--dropdown-font-size);
+}
+html .app-select .el-select__wrapper:hover:not(.is-disabled) { background: var(--color-surface-hover); box-shadow: 0 0 0 1px var(--color-text-muted) inset; }
+html .app-select .el-select__wrapper.is-focused { box-shadow: 0 0 0 1px var(--color-focus) inset, 0 0 0 3px var(--color-accent-soft); }
+html .app-select .el-select__wrapper.is-disabled { background: var(--color-surface-muted); cursor: not-allowed; }
+html .app-select .el-select__placeholder { color: var(--color-text); font-size: var(--dropdown-font-size); }
+html .app-select .el-select__placeholder.is-transparent,
+html .app-select .is-disabled .el-select__placeholder { color: var(--color-text-muted); }
+html .app-select .el-select__input { color: var(--color-text); font: inherit; }
+html .app-select .el-select__caret { color: var(--color-text-muted); font-size: 13px; }
+html .app-select .el-select__prefix { color: var(--color-text-secondary); }
+.app-select-icon { display: block; width: 16px; height: 16px; flex-shrink: 0; }
+html .app-select--compact { width: 132px; flex-shrink: 0; }
+
+html .app-select-popper.el-popper {
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--dropdown-menu-radius);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: 0 12px 32px var(--color-shadow);
+  font-family: var(--el-font-family);
+}
+html .app-select-popper--rich { min-width: min(252px, calc(100vw - 24px)) !important; }
+html .app-select-popper .el-select-dropdown { min-width: 0 !important; }
+html .app-select-popper .el-select-dropdown__wrap { max-height: min(300px, calc(100dvh - 96px)); }
+html .app-select-popper .el-select-dropdown__list { padding: 0; }
+html .app-select-popper .el-select-dropdown__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: auto;
+  min-height: 36px;
+  margin: 2px 0;
+  padding: 8px 10px;
+  border-radius: calc(var(--dropdown-radius) - 2px);
+  color: var(--color-text-secondary);
+  font-size: var(--dropdown-font-size);
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html .app-select-popper .el-select-dropdown__item:not(.is-disabled):is(:hover, .is-hovering) { background: var(--color-surface-hover); color: var(--color-text); }
+html .app-select-popper .el-select-dropdown__item.is-selected { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
+html .app-select-popper .el-select-dropdown__item.is-selected.is-hovering { box-shadow: 0 0 0 1px var(--color-accent-border) inset; }
+html .app-select-popper .el-select-dropdown__item.is-disabled { color: var(--color-text-muted); cursor: not-allowed; }
+.app-select-option-copy { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.app-select-option-description { color: var(--color-text-muted); font-size: 11px; font-weight: 400; }
+.app-select-option-icon { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; border-radius: 8px; background: var(--color-surface-muted); }
+.app-select-option-icon svg { width: 17px; height: 17px; }
+.app-select-option-check { visibility: hidden; flex: 0 0 16px; width: 16px; height: 16px; color: var(--color-accent); }
+.app-select-option-check.is-selected { visibility: visible; }
+html .app-select-popper .el-select-dropdown__empty { margin: 0; padding: 16px 12px; color: var(--color-text-muted); font-size: var(--dropdown-font-size); }
+@media (max-width: 480px) {
+  html .app-select--compact { width: 36px; }
+  html .app-select--compact .el-select__wrapper { justify-content: center; padding: 0; gap: 0; }
+  html .app-select--compact .el-select__selection,
+  html .app-select--compact .el-select__suffix { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+}
+html .app-dropdown-popper.el-popper { box-sizing: border-box; max-width: calc(100vw - 24px); padding: 4px; border: 1px solid var(--color-border-strong); border-radius: var(--dropdown-menu-radius); background: var(--color-surface-raised); color: var(--color-text); box-shadow: 0 12px 32px var(--color-shadow); font-family: var(--el-font-family); }
+html .app-dropdown-popper .el-dropdown-menu { min-width: 0; padding: 2px; border-radius: calc(var(--dropdown-menu-radius) - 2px); background: var(--color-transparent); }
+html .app-dropdown-popper .el-dropdown-menu__item { min-height: 36px; margin: 2px 0; padding: 8px 10px; border-radius: calc(var(--dropdown-radius) - 2px); color: var(--color-text-secondary); font-size: var(--dropdown-font-size); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+html .app-dropdown-popper .el-dropdown-menu__item:not(.is-disabled):is(:hover, :focus) { background: var(--color-surface-hover); color: var(--color-text); }
+html .app-dropdown-popper .el-dropdown-menu__item.is-disabled { color: var(--color-text-muted); cursor: not-allowed; }
+html .app-dropdown-popper .el-dropdown-menu__item:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }

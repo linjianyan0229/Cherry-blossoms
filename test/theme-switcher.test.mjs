@@ -3,16 +3,17 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { renderToString } from '@vue/server-renderer'
-import { ElDropdown, ElDropdownItem, ElDropdownMenu, ID_INJECTION_KEY } from 'element-plus'
-import { createRenderer, createSSRApp, h, inject, markRaw, nextTick, provide } from 'vue'
+import { ID_INJECTION_KEY } from 'element-plus'
+import { createRenderer, createSSRApp, h, markRaw, nextTick } from 'vue'
 import { THEME_STORAGE_KEY } from '../frontend/utils/theme.js'
+import Shared, { captures as selects, resetCaptures } from './helpers/app-select-fixture.mjs'
 
 const componentUrl = new URL('../frontend/components/ThemeSwitcher.vue', import.meta.url)
 const source = await readFile(componentUrl, 'utf8')
 const { descriptor, errors } = parse(source, { filename: 'ThemeSwitcher.vue' })
 assert.deepEqual(errors, [])
 const compiled = compileScript(descriptor, { id: 'theme-switcher-regression', inlineTemplate: true })
-const code = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)}${quote}`)
+const code = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${specifier === './AppSelect.vue' ? new URL('./helpers/app-select-fixture.mjs', import.meta.url).href : specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)}${quote}`)
 const { default: ThemeSwitcher } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 
 const values = new Map()
@@ -49,106 +50,67 @@ function fixture(t, count = 1) {
     nextSibling: element => { const siblings = element.parent?.children || []; return siblings[siblings.indexOf(element) + 1] || null },
     insert(element, parent, anchor = null) { remove(element); element.parent = parent; const index = anchor ? parent.children.indexOf(anchor) : -1; if (index < 0) parent.children.push(element); else parent.children.splice(index, 0, element) }, remove,
   })
-  const dropdowns = []
-  const Dropdown = {
-    props: ['trigger', 'placement', 'popperClass', 'showArrow', 'showTimeout', 'hideTimeout', 'persistent', 'hideOnClick'], emits: ['command', 'visible-change'],
-    setup(props, { emit, slots }) {
-      const entry = { props, emit }; dropdowns.push(entry)
-      provide('theme-command', value => emit('command', value))
-      return () => h('div', { class: 'dropdown-fixture' }, [slots.default?.(), slots.dropdown?.()])
-    },
-  }
-  const Item = {
-    props: ['command', 'textValue'],
-    setup(props, { slots }) { const command = inject('theme-command'); return () => h('li', { role: 'menuitem', onClick: () => command(props.command) }, slots.default?.()) },
-  }
-  const app = renderer.createApp({ setup: () => () => h('main', Array.from({ length: count }, (_, key) => h(ThemeSwitcher, { key }))) })
-    .component('el-dropdown', Dropdown)
-    .component('el-dropdown-menu', { setup: (_props, { slots }) => () => h('ul', slots.default?.()) })
-    .component('el-dropdown-item', Item)
+  resetCaptures()
+  const app = renderer.createApp({ setup: () => () => h('main', Array.from({ length: count }, (_, key) => h(ThemeSwitcher, { key }))) }).component('AppSelect', Shared)
   const container = node('root')
   app.mount(container)
   synchronize('system')
   t.after(() => app.unmount())
-  return { container, dropdowns }
+  return { container, selects }
 }
-const all = (node, predicate) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => all(child, predicate))]
-const hasClass = (node, name) => String(node.props.class || '').split(/\s+/).includes(name)
-const text = node => node.text + node.children.map(text).join('')
-const option = (fixture, value) => all(fixture.container, node => node.props['data-theme-option'] === value)[0]
-const selected = fixture => all(fixture.container, node => hasClass(node, 'theme-option') && hasClass(node, 'is-selected'))
-const triggers = fixture => all(fixture.container, node => node.type === 'button' && hasClass(node, 'theme-switcher'))
-
-test('The real Element Plus dropdown renders a native accessible theme trigger without a native select', async () => {
-  const app = createSSRApp(ThemeSwitcher)
-    .component('el-dropdown', ElDropdown).component('el-dropdown-menu', ElDropdownMenu).component('el-dropdown-item', ElDropdownItem)
+test('The theme uses the real shared accessible combobox and compact appearance', async () => {
+  const app = createSSRApp(ThemeSwitcher).component('AppSelect', Shared)
   app.provide(ID_INJECTION_KEY, { prefix: 700, current: 0 })
   const html = await renderToString(app)
-  assert.match(html, /<button[^>]*type="button"[^>]*class="theme-switcher/)
+  assert.match(html, /role="combobox"/)
+  assert.match(html, /app-select--compact/)
   assert.match(html, /aria-label="颜色主题，当前跟随系统（浅色）"/)
-  assert.match(html, /aria-haspopup="menu"/)
-  assert.match(html, /aria-expanded="false"/)
   assert.doesNotMatch(html, /<select\b|<option\b/)
 })
 
-test('The menu supplies three illustrated descriptions, a selected check and Element Plus dismissal behavior', async t => {
+test('Theme options keep descriptions and illustrations using the shared choice contract', async t => {
   const view = fixture(t)
   await settle()
-  assert.deepEqual(all(view.container, node => hasClass(node, 'theme-option')).map(node => node.props['data-theme-option']), ['light', 'dark', 'system'])
-  for (const value of ['light', 'dark', 'system']) assert.ok(all(option(view, value), node => hasClass(node, 'theme-option-icon')).length)
-  assert.match(text(option(view, 'light')), /明亮清晰的日间外观/)
-  assert.match(text(option(view, 'dark')), /柔和舒适的深色外观/)
-  assert.match(text(option(view, 'system')), /随设备外观自动切换 · 当前浅色/)
-  assert.equal(selected(view).length, 1)
-  assert.equal(selected(view)[0].props['aria-current'], 'true')
-  assert.equal(all(view.container, node => hasClass(node, 'theme-option-check')).length, 1)
-  const dropdown = view.dropdowns[0]
-  assert.equal(dropdown.props.trigger, 'click')
-  assert.equal(dropdown.props.hideOnClick, true)
-  assert.equal(dropdown.props.persistent, false)
-  assert.equal(dropdown.props.placement, 'bottom-end')
-  assert.equal(dropdown.props.popperClass, 'theme-menu-popper')
-  dropdown.emit('visible-change', true)
-  await settle()
-  assert.equal(triggers(view)[0].props['aria-expanded'], true)
-  assert.ok(hasClass(triggers(view)[0], 'is-open'))
-  dropdown.emit('visible-change', false)
-  await settle()
-  assert.equal(triggers(view)[0].props['aria-expanded'], false)
+  const props = view.selects[0].props
+  assert.deepEqual(props.options.map(option => option.value), ['light', 'dark', 'system'])
+  assert.ok(props.options.every(option => option.icon && option.description))
+  assert.match(props.options[2].description, /当前浅色/)
+  assert.equal(props.modelValue, 'system')
+  assert.ok(props.compact)
+  assert.equal(props.placement, 'bottom-end')
 })
 
-test('Choosing a menu command updates both shared switchers and persists only the supported theme preference', async t => {
+test('Choosing a shared option updates both selectors and persists only supported preferences', async t => {
   const view = fixture(t, 2)
   await settle()
   for (const value of ['dark', 'light', 'system']) {
-    option(view, value).props.onClick()
+    view.selects[0].choose(value)
     await settle()
     assert.equal(values.get(THEME_STORAGE_KEY), value)
-    assert.deepEqual(selected(view).map(node => node.props['data-theme-option']), [value, value])
+    assert.deepEqual(view.selects.map(select => select.props.modelValue), [value, value])
     assert.equal(attributes.get('data-theme'), value === 'dark' ? 'dark' : 'light')
     assert.equal(classes.has('dark'), value === 'dark')
-    for (const button of triggers(view)) assert.match(button.props['aria-label'], new RegExp(`当前${value === 'system' ? '跟随系统（浅色）' : value === 'dark' ? '深色' : '浅色'}`))
   }
   const count = writes.length
-  view.dropdowns[0].emit('command', 'invalid-theme')
+  view.selects[0].choose('invalid-theme')
   await settle()
   assert.equal(writes.length, count)
-  assert.deepEqual(selected(view).map(node => node.props['data-theme-option']), ['system', 'system'])
+  assert.deepEqual(view.selects.map(select => select.props.modelValue), ['system', 'system'])
 })
 
-test('System and cross-tab updates refresh the check, icon and accessible label without extra writes', async t => {
+test('System and cross-tab changes update shared labels and selection without extra writes', async t => {
   const view = fixture(t)
   await settle()
   const count = writes.length
   media.matches = true
   for (const listener of mediaListeners) listener({ matches: true })
   await settle()
-  assert.match(triggers(view)[0].props['aria-label'], /当前跟随系统（深色）/)
-  assert.match(text(option(view, 'system')), /当前深色/)
+  assert.match(view.selects[0].props.ariaLabel, /当前跟随系统（深色）/)
+  assert.match(view.selects[0].props.options[2].description, /当前深色/)
   synchronize('light')
   await settle()
-  assert.equal(selected(view)[0].props['data-theme-option'], 'light')
-  assert.match(triggers(view)[0].props['aria-label'], /当前浅色$/)
+  assert.equal(view.selects[0].props.modelValue, 'light')
+  assert.match(view.selects[0].props.ariaLabel, /当前浅色$/)
   assert.equal(writes.length, count)
   synchronize('system')
   media.matches = false

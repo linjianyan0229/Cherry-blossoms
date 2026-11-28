@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
-import { createRenderer, markRaw, nextTick } from 'vue'
+import { createRenderer, h, markRaw, nextTick } from 'vue'
 import { botSettingsToDraft, parseBotSettingsDraft, readBotSettings } from '../frontend/utils/bot-settings.js'
 import { emptyProviderSettings } from '../frontend/utils/provider-settings.js'
 
@@ -11,7 +11,7 @@ const componentUrl = new URL('../frontend/components/BotSettings.vue', import.me
 const { descriptor, errors } = parse(await readFile(componentUrl, 'utf8'), { filename: 'BotSettings.vue' })
 assert.deepEqual(errors, [])
 const compiled = compileScript(descriptor, { id: 'bot-settings-regression', inlineTemplate: true })
-const code = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)}${quote}`)
+const code = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${specifier.endsWith('.vue') ? new URL('./helpers/app-select-fixture.mjs', import.meta.url).href : specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)}${quote}`)
 const { default: BotSettings } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick() }
 
@@ -51,6 +51,7 @@ function setup(t) {
     saveProviderSettings: settings => new Promise((resolve, reject) => providerSaves.push({ settings: structuredClone(settings), resolve, reject })),
     fetchProviderModels: options => new Promise((resolve, reject) => providerFetches.push({ options: structuredClone(options), resolve, reject })),
   })
+  app.component('AppSelect', { props: ['modelValue', 'options', 'disabled', 'ariaLabel', 'filterable', 'compact', 'placement'], emits: ['update:modelValue', 'change'], setup: (props, { emit }) => () => h('div', { role: 'combobox', value: props.modelValue, disabled: props.disabled, 'aria-label': props.ariaLabel, onChange: event => { emit('update:modelValue', event.target.value); emit('change', event.target.value); } }, props.options.map(option => h('span', option.label))) })
   const container = node('root')
   app.mount(container)
   let mounted = true

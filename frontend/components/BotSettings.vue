@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import AppSelect from './AppSelect.vue'
 import { BOT_SETTINGS_FIELDS, botSettingsToDraft, parseBotSettingsDraft, readBotSettings } from '../utils/bot-settings.js'
 import { CUSTOM_PROVIDER_SOURCES, CUSTOM_PROVIDER_SOURCE_INFO, PROVIDER_IDS, PROVIDER_INFO, emptyProviderSettings, normalizeProviderModels, normalizeProviderSettings, providerSettingsPayload, providerSettingsToDraft } from '../utils/provider-settings.js'
 
@@ -117,6 +118,8 @@ const providerDirty = computed(() => savedProviderSettings.value !== null && (
 ))
 const providerSelected = computed(() => providerDraft.active_provider || '')
 const selectedProviderModels = computed(() => providerSelected.value ? providerDraft.providers[providerSelected.value].models : [])
+const activeProviderOptions = computed(() => [{ value: '', label: '暂不启用供应商' }, ...PROVIDER_IDS.map(id => ({ value: id, label: providerTitle(id) }))])
+const activeModelOptions = computed(() => [{ value: '', label: '请选择模型' }, ...selectedProviderModels.value.map(model => ({ value: model.id, label: model.display_name + '（' + model.id + '）' }))])
 const selectedProviderConfig = computed(() => providerDraft.providers[selectedProviderId.value || 'openai'])
 const providerFetchPending = computed(() => PROVIDER_IDS.some(id => providerFetchBusy[id]))
 const providerCanSave = computed(() => savedProviderSettings.value !== null && providerDirty.value && !providerSaving.value && !providerLoading.value && !providerFetchPending.value
@@ -338,16 +341,10 @@ onBeforeUnmount(() => { active = false; generation += 1 })
           <div class="bot-settings-card-heading"><strong>当前模型配置</strong><span class="bot-settings-count">选中的供应商与模型</span></div>
           <div class="bot-settings-active-grid">
             <label for="bot-settings-active-provider">当前供应商
-              <select id="bot-settings-active-provider" v-model="providerDraft.active_provider" :disabled="providerSaving || providerFetchPending" @change="selectProvider(providerDraft.active_provider)">
-                <option value="">暂不启用供应商</option>
-                <option v-for="id in PROVIDER_IDS" :key="id" :value="id">{{ providerTitle(id) }}</option>
-              </select>
+              <AppSelect id="bot-settings-active-provider" v-model="providerDraft.active_provider" :options="activeProviderOptions" aria-label="当前供应商" :disabled="providerSaving || providerFetchPending" @change="selectProvider(providerDraft.active_provider)" />
             </label>
             <label for="bot-settings-active-model">当前模型
-              <select id="bot-settings-active-model" v-model="providerDraft.active_model" :disabled="providerSaving || providerFetchPending || !providerSelected">
-                <option value="">请选择模型</option>
-                <option v-for="model in selectedProviderModels" :key="model.id" :value="model.id">{{ model.display_name }}（{{ model.id }}）</option>
-              </select>
+              <AppSelect id="bot-settings-active-model" v-model="providerDraft.active_model" :options="activeModelOptions" aria-label="当前模型" filterable :disabled="providerSaving || providerFetchPending || !providerSelected" />
             </label>
           </div>
           <p class="bot-settings-hint">只有同时选择供应商和模型后才能保存启用状态；供应商配置本身可以先获取模型再保存。</p>
@@ -461,9 +458,9 @@ onBeforeUnmount(() => { active = false; generation += 1 })
 .bot-settings-active-provider { display: grid; gap: 12px; }
 .bot-settings-active-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .bot-settings-active-grid > label { display: grid; gap: 8px; color: var(--color-text-secondary); font-size: 11px; }
-.bot-settings-active-grid select, .bot-settings-provider-card input:not([type="checkbox"]), .bot-settings-provider-card select { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 7px; background: var(--color-surface-muted); color: var(--color-text); font: inherit; font-size: 12px; outline: none; }
-.bot-settings-active-grid select:focus, .bot-settings-provider-card input:focus { border-color: var(--color-focus); box-shadow: 0 0 0 2px var(--color-accent-soft); }
-.bot-settings-active-grid select:disabled, .bot-settings-provider-card input:disabled { opacity: .65; cursor: wait; }
+.bot-settings-provider-card input:not([type="checkbox"]) { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 7px; background: var(--color-surface-muted); color: var(--color-text); font: inherit; font-size: 12px; outline: none; }
+.bot-settings-provider-card input:focus { border-color: var(--color-focus); box-shadow: 0 0 0 2px var(--color-accent-soft); }
+.bot-settings-provider-card input:disabled { opacity: .65; cursor: wait; }
 .bot-settings-provider-layout { display: grid; grid-template-columns: minmax(190px, 0.32fr) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
 .bot-settings-provider-selector { display: grid; gap: 8px; min-width: 0; }
 .bot-settings-provider-choice { display: grid; gap: 6px; width: 100%; min-width: 0; padding: 13px 14px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); color: var(--color-text-secondary); text-align: left; font: inherit; cursor: pointer; }

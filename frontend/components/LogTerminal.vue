@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import AppSelect from "./AppSelect.vue";
 import { logCategoryLabel, logLevelLabel } from "../utils/display.js";
 import { filterTerminalRows, scrollTerminalToBottom, terminalCopyText, terminalIsAtBottom, terminalRows } from "../utils/terminal.js";
 
@@ -20,6 +21,8 @@ const rows = computed(() => terminalRows(props.items));
 const visibleRows = computed(() => filterTerminalRows(rows.value, { query: query.value, level: level.value, category: category.value }));
 const levels = computed(() => [...new Set(["info", "success", "warn", "error", "debug", ...rows.value.map(row => row.level)])]);
 const categories = computed(() => [...new Set(["event", "api", "protocol", "connection", "auth", "system", ...rows.value.map(row => row.category)])]);
+const levelOptions = computed(() => [{ value: "all", label: "所有级别" }, ...levels.value.map(value => ({ value, label: logLevelLabel(value) }))]);
+const categoryOptions = computed(() => [{ value: "all", label: "所有分类" }, ...categories.value.map(value => ({ value, label: logCategoryLabel(value) }))]);
 const statusLabel = computed(() => ({ connected: "实时同步", connecting: "连接中", reconnecting: "重新连接中", disconnected: "连接已断开", error: "连接异常" })[props.liveStatus] || "等待连接");
 
 async function followLatest() {
@@ -84,12 +87,8 @@ watch([query, level, category], () => { feedback.value = ""; });
     </header>
     <div class="log-terminal-toolbar" aria-label="筛选日志">
       <input :value="query" type="search" class="log-terminal-search" placeholder="搜索日志或原始内容" aria-label="搜索日志" @input="query = $event.target.value" />
-      <select :value="level" class="log-terminal-level" aria-label="日志级别" @change="level = $event.target.value">
-        <option value="all">所有级别</option><option v-for="value in levels" :key="value" :value="value">{{ logLevelLabel(value) }}</option>
-      </select>
-      <select :value="category" class="log-terminal-category" aria-label="日志分类" @change="category = $event.target.value">
-        <option value="all">所有分类</option><option v-for="value in categories" :key="value" :value="value">{{ logCategoryLabel(value) }}</option>
-      </select>
+      <AppSelect v-model="level" class="log-terminal-level" :options="levelOptions" aria-label="日志级别" />
+      <AppSelect v-model="category" class="log-terminal-category" :options="categoryOptions" aria-label="日志分类" />
       <button type="button" class="log-terminal-reset" @click="resetFilters">重置</button>
     </div>
     <p v-if="liveStatus !== 'connected'" class="log-terminal-notice">{{ statusLabel }}，保留最近收到的日志。</p>
@@ -135,13 +134,13 @@ watch([query, level, category], () => { feedback.value = ""; });
 .log-terminal-status.is-live { color: var(--color-terminal-success); }
 .log-terminal-status.is-live i { background: var(--color-terminal-success); }
 .log-terminal-toolbar { display: grid; grid-template-columns: minmax(12rem, 1fr) repeat(2, minmax(7rem, 9rem)) auto; align-items: center; gap: 8px; padding: 12px 18px; }
-.log-terminal-toolbar input, .log-terminal-toolbar select, .log-terminal button { box-sizing: border-box; min-width: 0; font: inherit; border: 1px solid var(--color-terminal-border); border-radius: 5px; }
-.log-terminal-toolbar input, .log-terminal-toolbar select { width: 100%; height: 33px; padding: 0 9px; color: var(--color-terminal-text); background: var(--color-terminal-control); color-scheme: inherit; }
+.log-terminal-search, .log-terminal button { box-sizing: border-box; min-width: 0; font: inherit; border: 1px solid var(--color-terminal-border); border-radius: 5px; }
+.log-terminal-search { width: 100%; height: 36px; padding: 0 9px; color: var(--color-terminal-text); background: var(--color-terminal-control); color-scheme: inherit; }
 .log-terminal-toolbar input::placeholder { color: var(--color-terminal-muted); }
 .log-terminal button { padding: 7px 10px; color: var(--color-terminal-text); background: var(--color-terminal-control); cursor: pointer; line-height: 1.35; }
 .log-terminal button:hover:not(:disabled) { color: var(--color-terminal-text); background: var(--color-terminal-control-hover); }
 .log-terminal button:disabled { opacity: .45; cursor: not-allowed; }
-.log-terminal :is(button, input, select, .log-terminal-scroll):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.log-terminal :is(button, .log-terminal-search, .log-terminal-follow, .log-terminal-scroll):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .log-terminal-notice { margin: 0; padding: 0 18px 10px; color: var(--color-terminal-warning); font-size: 11px; }
 .log-terminal-scroll { box-sizing: border-box; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; overflow-anchor: none; padding: 0 18px; scrollbar-color: var(--color-terminal-muted) var(--color-terminal-bg); scrollbar-width: thin; }
 .log-terminal-list { margin: 0; padding: 0; list-style: none; }

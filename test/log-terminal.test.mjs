@@ -12,7 +12,7 @@ const { descriptor, errors } = parse(source, { filename: 'LogTerminal.vue' })
 assert.deepEqual(errors, [])
 const compiled = compileScript(descriptor, { id: 'log-terminal-regression', inlineTemplate: true })
 const code = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => {
-  const url = specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)
+  const url = specifier.endsWith('.vue') ? new URL('./helpers/app-select-fixture.mjs', import.meta.url).href : specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)
   return `${prefix}${quote}${url}${quote}`
 })
 const { default: LogTerminal } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
@@ -20,7 +20,8 @@ const { default: LogTerminal } = await import(`data:text/javascript;base64,${Buf
 function log(id, second, overrides = {}) {
   return { id, at: `2026-11-27T01:00:${String(second).padStart(2, '0')}Z`, level: 'info', category: 'event', message: `日志 ${id}`, details: {}, ...overrides }
 }
-const render = (items = [], liveStatus = 'connected') => renderToString(createSSRApp(LogTerminal, { items, liveStatus }))
+const SelectFixture = { props: ['modelValue', 'options', 'disabled', 'ariaLabel', 'filterable', 'compact', 'placement'], emits: ['update:modelValue', 'change'], setup: (props, { emit }) => () => h('div', { role: 'combobox', value: props.modelValue, disabled: props.disabled, 'aria-label': props.ariaLabel, onChange: event => { emit('update:modelValue', event.target.value); emit('change', event.target.value); } }, props.options.map(option => h('span', option.label))) }
+const render = (items = [], liveStatus = 'connected') => renderToString(createSSRApp(LogTerminal, { items, liveStatus }).component('AppSelect', SelectFixture))
 const settle = async () => { await nextTick(); await nextTick() }
 
 function mockRenderer() {
@@ -58,7 +59,7 @@ function text(node) { return node.text + node.children.map(text).join('') }
 function mounted(t, initial = {}) {
   const { renderer, container } = mockRenderer()
   const props = reactive({ items: [], liveStatus: 'connected', ...initial })
-  const app = renderer.createApp({ setup: () => () => h(LogTerminal, props) })
+  const app = renderer.createApp({ setup: () => () => h(LogTerminal, props) }).component('AppSelect', SelectFixture)
   app.mount(container)
   let active = true
   const unmount = () => { if (active) { app.unmount(); active = false } }

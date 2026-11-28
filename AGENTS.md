@@ -6,6 +6,7 @@
 - 所有界面颜色使用 `frontend/themes.css` 的语义变量。新页面、组件和补丁不得新增十六进制、`rgb/rgba`、`white/black` 等固定界面颜色，也不得另建局部暗色调色板；需要新语义色时在中央主题中同时定义明暗值。
 - Element Plus 的主题变量统一在全局映射。登录页、工作台、运行日志、接入配置、设置页、终端、原生表单及 Teleport 弹层均须跟随同一主题，不单独保留浅色或深色外观。
 - 主题改动保留预加载恢复、持久化、跨标签同步和系统偏好联动，并完成规则文档中的双主题及窄屏验收。未运行的测试和未部署的结果不得写成已通过。
+- 所有下拉选择统一使用 `frontend/components/AppSelect.vue`，外观只在全局 `frontend/dropdowns.css` 维护；新页面不得直接使用原生 `<select>`、`el-select` 或单独实现选择菜单。通过 `options`（`value` / `label`，可选 `description` / `icon` / `disabled`）、`v-model`、必填 `aria-label` 和可选 `filterable` / `compact` 配置，禁止页面覆盖组件内部或弹层样式。详细要求见 [下拉框全局约定](./ONEBOT11_RULES.md#下拉框全局约定)。
 
 协议、鉴权与媒体边界以 [ONEBOT11_RULES.md](./ONEBOT11_RULES.md) 为准；部署、既有 SSH 信息及生产页面由用户自行检查的流程以 [DOCKER_TEST_NOTES.md](./DOCKER_TEST_NOTES.md) 为准。
 公开仓库的部署文档不包含实际 SSH 信息；本机既有连接信息、生产地址及历史验收记录保存在 `.private/DOCKER_TEST_NOTES.md`，远端部署前读取该本地文件，禁止将 `.private`、`.env` 或持久化数据上传 GitHub。

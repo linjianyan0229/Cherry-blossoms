@@ -6,6 +6,7 @@ import App from "./App.vue";
 import { initializeTheme } from "./composables/useTheme.js";
 import "./themes.css";
 import "./styles.css";
+import "./dropdowns.css";
 
 initializeTheme();
 

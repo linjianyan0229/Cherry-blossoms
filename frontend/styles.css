@@ -83,8 +83,7 @@ p {
   font-size: 12px;
   line-height: 20px;
 }
-.el-input__wrapper,
-.el-select__wrapper {
+.el-input__wrapper {
   min-height: 38px;
   padding: 1px 12px;
 }
