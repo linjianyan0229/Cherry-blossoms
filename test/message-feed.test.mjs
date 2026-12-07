@@ -12,7 +12,8 @@ const { descriptor, errors } = parse(source, { filename: 'MessageFeed.vue' })
 assert.deepEqual(errors, [])
 const compiled = compileScript(descriptor, { id: 'message-feed-regression', inlineTemplate: true })
 const componentCode = compiled.content.replace(/(\bfrom\s*)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => {
-  const url = specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)
+  const url = specifier === './AppSelect.vue' ? new URL('./helpers/app-select-fixture.mjs', import.meta.url).href
+    : specifier.startsWith('.') ? new URL(specifier, componentUrl).href : import.meta.resolve(specifier)
   return `${prefix}${quote}${url}${quote}`
 })
 const { default: MessageFeed } = await import(`data:text/javascript;base64,${Buffer.from(componentCode).toString('base64')}`)
@@ -207,6 +208,56 @@ function findViewport(node) {
 function findAll(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => findAll(child, predicate))]
 }
+const nodeText = node => node.text + node.children.map(nodeText).join('')
+
+test('Message search combines text, sender and conversation filters without losing the source event', async t => {
+  const privateItem = message('private-find', '2026-11-26T10:00:01Z', 'Invoice Alpha')
+  const groupItem = message('group-find', '2026-11-26T10:00:02Z', 'Invoice Beta', {
+    payload: { message_type: 'group', group_id: 30003, sender: { user_id: 20002, nickname: '群聊发送者' }, user_id: 20002 },
+  })
+  const hiddenItem = message('wrong-account', '2026-11-26T10:00:03Z', 'Invoice outsider', { payload: { self_id: 90009 } })
+  const { renderer, container } = mockRenderer()
+  const props = reactive({ items: [privateItem, groupItem, hiddenItem], selfId: '10001' })
+  const app = renderer.createApp({ setup: () => () => h(MessageFeed, props) })
+  app.mount(container)
+  t.after(() => app.unmount())
+  const search = () => findAll(container, node => node.type === 'input' && node.props.type === 'search')[0]
+  const rows = () => findAll(container, node => node.type === 'li')
+  const typeFilter = () => findAll(container, node => node.props['aria-label'] === '消息会话类型')[0]
+  search().props.onInput({ target: { value: '  INVOICE  ' } })
+  await nextTick()
+  assert.equal(rows().length, 2)
+  typeFilter().props.onChange({ target: { value: 'group' } })
+  await nextTick()
+  assert.equal(rows().length, 1)
+  assert.match(nodeText(rows()[0]), /Invoice Beta/)
+  search().props.onInput({ target: { value: '30003' } })
+  await nextTick()
+  assert.equal(rows().length, 1, 'Group IDs must be searchable.')
+  search().props.onInput({ target: { value: '20002' } })
+  await nextTick()
+  assert.equal(rows().length, 1, 'Sender IDs must be searchable.')
+  search().props.onInput({ target: { value: 'no-such-message' } })
+  await nextTick()
+  assert.equal(rows().length, 0)
+  assert.match(nodeText(container), /没有匹配的消息/)
+  findAll(container, node => node.props['aria-label'] === '清除消息筛选')[0].props.onClick()
+  await nextTick()
+  assert.equal(rows().length, 2)
+  assert.equal(search().props.value, '')
+  search().props.onInput({ target: { value: '群聊发送者' } })
+  await nextTick()
+  assert.equal(rows().length, 1)
+  props.items.push(message('new-match', '2026-11-26T10:00:04Z', '群聊发送者的新消息'))
+  await nextTick()
+  assert.equal(rows().length, 2, 'Matching real-time messages must appear under the current filter.')
+  props.selfId = '90009'
+  await nextTick()
+  assert.equal(search().props.value, '', 'An account switch clears stale filters.')
+  assert.equal(rows().length, 1)
+  assert.match(nodeText(rows()[0]), /Invoice outsider/)
+  assert.deepEqual(props.items.slice(0, 3).map(item => item.id), ['private-find', 'group-find', 'wrong-account'])
+})
 
 test('Each message feed preview emits its original event and segment index', async t => {
   const item = message('previews', '2026-11-26T10:00:01Z', '开头[CQ:image,file=first]中间[CQ:video,file=video][CQ:share,title=链接卡片,url=https://example.test/card][CQ:image,file=second]')

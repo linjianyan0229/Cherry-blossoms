@@ -23,16 +23,19 @@ export function parseBotSettingsDraft(draft) {
   const settings = Object.fromEntries(BOT_SETTINGS_FIELDS.map(key => [
     key, unique((typeof draft?.[key] === 'string' ? draft[key] : '').split(/\r\n?|\n/u)),
   ]))
+  settings.auto_reply_enabled = draft?.auto_reply_enabled === true
   const errors = validate(settings)
   return { settings, errors, valid: Object.keys(errors).length === 0 }
 }
 
 export function readBotSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)
-    || BOT_SETTINGS_FIELDS.some(key => !Array.isArray(settings[key]) || settings[key].some(value => typeof value !== 'string'))) {
+    || BOT_SETTINGS_FIELDS.some(key => !Array.isArray(settings[key]) || settings[key].some(value => typeof value !== 'string'))
+    || (settings.auto_reply_enabled !== undefined && typeof settings.auto_reply_enabled !== 'boolean')) {
     throw new Error('服务器返回了无效设置，请重试。')
   }
   const normalized = Object.fromEntries(BOT_SETTINGS_FIELDS.map(key => [key, unique(settings[key])]))
+  normalized.auto_reply_enabled = settings.auto_reply_enabled ?? false
   if (Object.keys(validate(normalized)).length) throw new Error('服务器返回了无效设置，请重试。')
   return normalized
 }

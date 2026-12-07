@@ -3,10 +3,12 @@ import vue from "@vitejs/plugin-vue";
 import Components from "unplugin-vue-components/vite";
 import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 import { fileURLToPath } from "node:url";
+import { providerCatalogBrowserPlugin } from "./scripts/provider-catalog-browser.mjs";
 
 export default defineConfig({
   root: fileURLToPath(new URL("./frontend", import.meta.url)),
   plugins: [
+    providerCatalogBrowserPlugin(),
     vue(),
     Components({ resolvers: [ElementPlusResolver()], dts: false }),
   ],

@@ -8,12 +8,17 @@ services:
         condition: service_healthy
 
   updater:
-    image: ${UPDATER_IMAGE:-ghcr.io/linjianyan0229/cherry-blossoms-updater:v0.0.1}
+    image: ${UPDATER_IMAGE:-ghcr.io/linjianyan0229/cherry-blossoms-updater:v0.0.2}
     build:
       context: .
       target: updater
     container_name: onebot11-web-console-updater
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       UPDATE_STATE_DIR: /updates
       DOCKER_CONFIG: /tmp/docker-config

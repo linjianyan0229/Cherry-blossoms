@@ -7,7 +7,7 @@ const { createWebSocketHeartbeat } = require('./websocket-heartbeat');
 const { createSessionStore, sessionIdForToken, scheduleSessionExpiry, SESSION_DURATION_MS } = require('./session-store');
 const { createMediaRateLimiter, resolveEventMedia } = require('./event-media');
 const { connectionMetadata, createNapcatConfig, normalizeConnectionUrl } = require('./connection-config');
-const { authorizeReplyAction, createBotSettingsStore, oneBotId } = require('./bot-settings');
+const { authorizeReplyAction, createBotSettingsStore, eligiblePrivateAutoReply, oneBotId } = require('./bot-settings');
 const { createProviderSettingsStore } = require('./provider-settings');
 const { config: releaseConfig, CURRENT_VERSION, createReleaseChecker, newerVersion } = require('./releases');
 const { createUpdateControl } = require('./update-control');
@@ -24,12 +24,21 @@ const ALLOWED_ACTIONS = new Set(['get_login_info', 'get_status', 'get_version_in
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_EVENTS = 100;
 const MAX_LOGS = 200;
+const MAX_AUTO_REPLY_CONCURRENCY = 3;
+const MAX_AUTO_REPLY_PER_USER_PER_MINUTE = 5;
+const AUTO_REPLY_HISTORY_MESSAGES = 20;
+const AUTO_REPLY_HISTORY_CHARS = 16_000;
+const AUTO_REPLY_CONVERSATION_TTL_MS = 30 * 60_000;
 const events = [];
 const eventSourceSelfIds = new WeakMap();
 const mediaRateAllowed = createMediaRateLimiter();
 const logs = [];
 const pendingActions = new Map();
 const rateLimits = new Map();
+const autoReplyEvents = new Map();
+const autoReplyRateLimits = new Map();
+const autoReplyConversations = new Map();
+const activeAutoReplyUsers = new Set();
 const loginAttempts = new Map();
 const sessionStorePath = process.env.SESSION_STORE_PATH || path.join(ROOT, 'data', 'sessions.json');
 const sessions = createSessionStore({
@@ -135,6 +144,12 @@ setInterval(() => {
   for (const [ip, attempts] of loginAttempts) {
     if (attempts.every(ts => current - ts >= 60_000)) loginAttempts.delete(ip);
   }
+  for (const [key, receivedAt] of autoReplyEvents) {
+    if (current - receivedAt >= AUTO_REPLY_CONVERSATION_TTL_MS) autoReplyEvents.delete(key);
+  }
+  for (const [key, conversation] of autoReplyConversations) {
+    if (current - conversation.updatedAt >= AUTO_REPLY_CONVERSATION_TTL_MS) autoReplyConversations.delete(key);
+  }
 }, 60_000).unref();
 function sendJson(res, statusCode, value, headers = {}) {
   const body = JSON.stringify(value);
@@ -230,6 +245,7 @@ function summarizeEvent(payload, source, client = null) {
   });
   publish({ type: 'event', data: item });
   publish({ type: 'state', data: publicState() });
+  queuePrivateAutoReply(item);
 }
 function publicState() {
   return {
@@ -281,6 +297,95 @@ function handleAction(action, params, { client = findReverseClient(), logRespons
       reject(Object.assign(new Error('Could not write to OneBot connection.'), { statusCode: 502 }));
     });
   });
+}
+
+function rememberAutoReplyEvent(key) {
+  autoReplyEvents.set(key, Date.now());
+  while (autoReplyEvents.size > 1000) autoReplyEvents.delete(autoReplyEvents.keys().next().value);
+}
+
+function allowAutomaticReply(sourceSelfId, userId) {
+  const key = `${sourceSelfId}:${userId}`;
+  const now = Date.now();
+  const recent = (autoReplyRateLimits.get(key) || []).filter(at => now - at < 60_000);
+  if (recent.length >= MAX_AUTO_REPLY_PER_USER_PER_MINUTE) return false;
+  recent.push(now);
+  autoReplyRateLimits.set(key, recent);
+  if (autoReplyRateLimits.size > 1000) {
+    for (const [candidate, attempts] of autoReplyRateLimits) {
+      if (attempts.every(at => now - at >= 60_000)) autoReplyRateLimits.delete(candidate);
+      if (autoReplyRateLimits.size <= 1000) break;
+    }
+  }
+  return true;
+}
+
+function boundedConversation(history, message) {
+  const messages = [...history, { role: 'user', content: message }];
+  const countCharacters = () => messages.reduce((total, item) => total + item.content.length, 0);
+  while (messages.length > AUTO_REPLY_HISTORY_MESSAGES || countCharacters() > AUTO_REPLY_HISTORY_CHARS) messages.shift();
+  return messages;
+}
+
+function queuePrivateAutoReply(event) {
+  const settings = botSettings.get();
+  const sourceSelfId = eventSourceSelfIds.get(event);
+  const eligibility = eligiblePrivateAutoReply(settings, { event, sourceSelfId, currentSelfId: state.self_id });
+  if (!eligibility) return;
+  // HTTP POST events can establish event provenance, but only an authenticated
+  // reverse API/Universal connection can actually deliver the reply.
+  if (!findReverseClient(eligibility.sourceSelfId)) return;
+  const payload = event.payload;
+  const messageIdentity = payload.message_id == null ? event.id : String(payload.message_id).slice(0, 128);
+  const receiptKey = `${eligibility.sourceSelfId}:${eligibility.userId}:${messageIdentity}`;
+  if (autoReplyEvents.has(receiptKey) || activeAutoReplyUsers.has(`${eligibility.sourceSelfId}:${eligibility.userId}`)
+    || activeAutoReplyUsers.size >= MAX_AUTO_REPLY_CONCURRENCY) return;
+  if (!allowAutomaticReply(eligibility.sourceSelfId, eligibility.userId)) return;
+  rememberAutoReplyEvent(receiptKey);
+  activeAutoReplyUsers.add(`${eligibility.sourceSelfId}:${eligibility.userId}`);
+  void processPrivateAutoReply(event, eligibility).finally(() => {
+    activeAutoReplyUsers.delete(`${eligibility.sourceSelfId}:${eligibility.userId}`);
+  });
+}
+
+async function processPrivateAutoReply(event, eligibility) {
+  try {
+    const providerSelection = providerSettings.get();
+    const conversationKey = `${eligibility.sourceSelfId}:${eligibility.userId}:${providerSelection.active_provider || ''}:${providerSelection.active_model || ''}`;
+    const prior = autoReplyConversations.get(conversationKey);
+    const history = prior && Date.now() - prior.updatedAt < AUTO_REPLY_CONVERSATION_TTL_MS ? prior.messages : [];
+    const messages = boundedConversation(history, eligibility.message);
+    const reply = await providerSettings.generateReply(messages);
+    const currentEvent = events.find(item => item.id === event.id);
+    const currentSettings = botSettings.get();
+    const currentEligibility = eligiblePrivateAutoReply(currentSettings, {
+      event: currentEvent, sourceSelfId: eventSourceSelfIds.get(currentEvent), currentSelfId: state.self_id,
+    });
+    if (!currentEligibility || currentEligibility.userId !== eligibility.userId || currentEligibility.message !== eligibility.message) return;
+    const client = findReverseClient(currentEligibility.sourceSelfId);
+    if (!client) return;
+    const params = {
+      user_id: currentEligibility.userId,
+      message: [{ type: 'text', data: { text: reply } }],
+    };
+    authorizeReplyAction(currentSettings, {
+      action: 'send_private_msg', params, eventId: currentEvent.id, event: currentEvent,
+      sourceSelfId: currentEligibility.sourceSelfId, currentSelfId: state.self_id,
+    });
+    const result = await handleAction('send_private_msg', params, { client, logResponse: false });
+    if (result.status !== 'ok' || result.retcode !== 0) {
+      appendLog('error', 'auto-reply', '自动回复发送失败。', { source: 'auto-reply', retcode: result.retcode ?? null });
+      return;
+    }
+    const nextMessages = [...messages, { role: 'assistant', content: reply }];
+    while (nextMessages.length > AUTO_REPLY_HISTORY_MESSAGES
+      || nextMessages.reduce((total, item) => total + item.content.length, 0) > AUTO_REPLY_HISTORY_CHARS) nextMessages.shift();
+    autoReplyConversations.set(conversationKey, { messages: nextMessages, updatedAt: Date.now() });
+    while (autoReplyConversations.size > 500) autoReplyConversations.delete(autoReplyConversations.keys().next().value);
+    appendLog('success', 'auto-reply', '已发送私聊自动回复。', { source: 'auto-reply', user_id: currentEligibility.userId });
+  } catch (error) {
+    appendLog('error', 'auto-reply', error?.message || '自动回复失败。', { source: 'auto-reply' });
+  }
 }
 function completeActionResponse(packet, client) {
   if (!packet || packet.echo === undefined) return false;
@@ -427,6 +532,10 @@ const appServer = http.createServer(async (req, res) => {
     if (req.method === 'PUT' && url.pathname === '/api/settings') {
       try {
         const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+        if (body?.auto_reply_enabled === true) {
+          const readiness = providerSettings.replyConfigurationStatus();
+          if (!readiness.ready) return sendJson(res, 400, { error: `无法启用自动回复。${readiness.error}` });
+        }
         return sendJson(res, 200, { settings: botSettings.put(body) });
       } catch (error) {
         return sendJson(res, error.statusCode || 400, { error: error instanceof SyntaxError ? '设置请求必须是有效 JSON。' : error.message });

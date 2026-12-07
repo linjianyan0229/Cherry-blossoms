@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createUpdateControl, atomicWrite, safeRead } = require('../src/update-control');
+const { CURRENT_VERSION } = require('../src/releases');
+const [major, minor, patch] = CURRENT_VERSION.split('.').map(Number);
+const nextVersion = `${major}.${minor}.${patch + 1}`;
+const afterNextVersion = `${major}.${minor}.${patch + 2}`;
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'onebot-update-control-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -28,11 +32,11 @@ test('Update settings validate strict values, persist and do not accept arbitrar
 });
 test('Only the detected newer version queues; concurrent requests fail closed', t => {
   const { control, directory } = fixture(t);
-  const release = { version: '0.0.2' };
-  for (const version of ['0.0.1', '0.0.0', '0.0.3', '0.0.2;shutdown']) assert.throws(() => control.requestUpdate(version, release));
-  assert.equal(control.requestUpdate('0.0.2', release).accepted, true);
-  assert.throws(() => control.requestUpdate('0.0.2', release), { statusCode: 409 });
-  assert.equal(safeRead(path.join(directory, 'request.json')).version, '0.0.2');
+  const release = { version: nextVersion };
+  for (const version of [CURRENT_VERSION, '0.0.0', afterNextVersion, `${nextVersion};shutdown`]) assert.throws(() => control.requestUpdate(version, release));
+  assert.equal(control.requestUpdate(nextVersion, release).accepted, true);
+  assert.throws(() => control.requestUpdate(nextVersion, release), { statusCode: 409 });
+  assert.equal(safeRead(path.join(directory, 'request.json')).version, nextVersion);
 });
 test('Stale heartbeats block writes and shared release URLs are constrained', t => {
   const { control, directory, now } = fixture(t);

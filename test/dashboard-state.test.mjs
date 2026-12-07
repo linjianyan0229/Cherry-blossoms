@@ -174,14 +174,14 @@ test('Remembering a login is explicit and is sent only through the session reque
   assert.equal(JSON.parse(latestLogin.options.body).remember, false)
 })
 
-test('Settings use the authenticated same-origin no-store request path and return only normalized rule fields', async t => {
+test('Settings use the authenticated same-origin no-store request path and return normalized rules and auto-reply state', async t => {
   const mock = setup(t)
   const dashboard = mock.create()
   await assert.rejects(dashboard.loadSettings(), /管理员账号登录/)
   await assert.rejects(dashboard.saveSettings({ trigger_commands: [], user_whitelist: [], group_whitelist: [] }), /管理员账号登录/)
   assert.equal(mock.requests.length, 0)
   await dashboard.login('fixture-administrator', 'fixture-login-value')
-  const settings = { trigger_commands: ['/help'], user_whitelist: ['123'], group_whitelist: [] }
+  const settings = { trigger_commands: ['/help'], user_whitelist: ['123'], group_whitelist: [], auto_reply_enabled: false }
   mock.routes.set('/api/settings', ({ options }) => {
     assert.equal(options.credentials, 'same-origin')
     assert.equal(options.cache, 'no-store')
@@ -234,7 +234,7 @@ test('Provider settings and model retrieval use authenticated same-origin reques
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), { provider: 'claude', api_key: 'temporary-fixture-key' })
     return response({ provider: 'claude', metadata_note: 'fixture metadata', models: [{
-      id: 'claude-fixture', context_window: null, max_input_tokens: 1000000, thinking: true, vision: true,
+      id: 'claude-fixture', context_window: null, max_input_tokens: 1000000, max_output_tokens: 8192, thinking: true, vision: true, tool_call: false, audio_input: true,
     }] })
   })
 
@@ -244,7 +244,7 @@ test('Provider settings and model retrieval use authenticated same-origin reques
   assert.equal(fetched.metadata_note, 'fixture metadata')
   assert.deepEqual(fetched.models[0], {
     id: 'claude-fixture', display_name: 'claude-fixture', context_window: null, max_input_tokens: 1000000,
-    thinking: true, vision: true, metadata_source: 'unavailable',
+    max_output_tokens: 8192, thinking: true, vision: true, tool_call: false, audio_input: true, metadata_source: 'unavailable',
   })
   for (const pathname of ['/api/providers', '/api/providers/models']) {
     const requests = mock.requests.filter(item => item.pathname === pathname)

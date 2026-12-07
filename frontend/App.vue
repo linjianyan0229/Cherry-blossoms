@@ -1,6 +1,7 @@
 <script setup>
 import {
   computed,
+  defineAsyncComponent,
   nextTick,
   onMounted,
   onUnmounted,
@@ -11,11 +12,9 @@ import {
 import { ElMessage } from "element-plus";
 import {
   ArrowRight,
-  Bell,
   ChatDotRound,
   CircleCheck,
   Connection,
-  Loading,
   Lock,
   Menu,
   Promotion,
@@ -24,14 +23,11 @@ import {
   User,
 } from "@element-plus/icons-vue";
 import AppSidebar from "./components/AppSidebar.vue";
-import LogTerminal from "./components/LogTerminal.vue";
 import EventAvatar from "./components/EventAvatar.vue";
 import EventMessageDetail from "./components/EventMessageDetail.vue";
 import MessageFeed from "./components/MessageFeed.vue";
-import ConnectionGuide from "./components/ConnectionGuide.vue";
-import BotSettings from "./components/BotSettings.vue";
 import ThemeSwitcher from "./components/ThemeSwitcher.vue";
-import SystemUpdates from "./components/SystemUpdates.vue";
+import { parseWorkspaceHash, workspaceHash } from "./utils/navigation.js";
 import { version as appVersion } from "../package.json";
 import { eventPreviewSegments } from "./utils/event-media.js";
 import { useDashboard } from "./composables/useDashboard.js";
@@ -46,6 +42,10 @@ import {
   sourceLabel,
 } from "./utils/display.js";
 
+const LogTerminal = defineAsyncComponent(() => import("./components/LogTerminal.vue"));
+const BotSettings = defineAsyncComponent(() => import("./components/BotSettings.vue"));
+const SystemUpdates = defineAsyncComponent(() => import("./components/SystemUpdates.vue"));
+
 const dashboard = useDashboard();
 const {
   authenticated,
@@ -58,57 +58,52 @@ const {
   sessionError,
   lastUpdated,
 } = dashboard;
+
 let sessionEpoch = 0;
 const sessionIsCurrent = (epoch) => authenticated.value && epoch === sessionEpoch;
 const viewInfo = {
   overview: {
-    title: "工作台",
-    eyebrow: "OVERVIEW",
-    description: "查看登录机器人资料与网关运行状态。",
+    title: "观测台",
+    eyebrow: "OBSERVATORY",
+    description: "机器人在线状态、实时消息与关键遥测一览。",
   },
   logs: {
     title: "运行日志",
-    eyebrow: "TERMINAL",
-    description: "实时查看 NapCat 传入内容与接口响应。",
+    eyebrow: "TELEMETRY LOG",
+    description: "实时检视适配器事件与接口响应原始流。",
   },
   settings: {
     title: "机器人设置",
-    eyebrow: "BOT SETTINGS",
-    description: "管理触发指令、回复白名单与模型供应商。",
-  },
-  setup: {
-    title: "接入配置",
-    eyebrow: "CONNECTION",
-    description: "按照教程接入 NapCat，一键生成当前网关的连接配置。",
+    eyebrow: "STUDIO SETTINGS",
+    description: "配置回复边界、AI 模型供应商与 NapCat 接入。",
   },
   updates: {
     title: "系统更新",
-    eyebrow: "SYSTEM UPDATES",
-    description: "检测正式版本、更新 Docker 服务及管理自动更新。",
+    eyebrow: "RELEASE CONTROL",
+    description: "检测正式版本并安全调度 Docker 更新任务。",
   },
 };
-const initialView = location.hash.slice(1);
-const activeView = ref(
-  Object.hasOwn(viewInfo, initialView) ? initialView : "overview",
-);
-if (initialView !== activeView.value) {
-  history.replaceState(null, "", `#${activeView.value}`);
-}
+
+const initialRoute = parseWorkspaceHash(location.hash);
+const activeView = ref(initialRoute.view);
+const settingsTab = ref(initialRoute.settingsTab);
+if (location.hash !== initialRoute.canonicalHash) history.replaceState(null, "", initialRoute.canonicalHash);
+
 const currentView = computed(() => viewInfo[activeView.value]);
 const menuOpen = ref(false);
 const isMobile = ref(window.innerWidth < 761);
 const clock = ref(Date.now());
 let clockTimer;
+
 const connected = computed(() => stateConfirmed.value && bot.value.status === "connected");
 const apiAvailable = computed(() => stateConfirmed.value && Boolean(bot.value.api_available));
 const accountOnline = computed(() => getAccountOnline(bot.value));
 const gatewayStatus = computed(() => getGatewayPresentation(bot.value, stateConfirmed.value));
 const canSend = computed(() => stateConfirmed.value && canSendMessage(bot.value));
+
 const accountProfile = computed(() => {
   const profile = bot.value.account_profile;
-  return profile && String(profile.user_id) === String(bot.value.self_id)
-    ? profile
-    : null;
+  return profile && String(profile.user_id) === String(bot.value.self_id) ? profile : null;
 });
 const profileNickname = computed(() =>
   accountProfile.value?.nickname?.trim() || (connected.value ? "暂未获取昵称" : "尚未连接机器人"),
@@ -124,15 +119,16 @@ const today = computed(() =>
   new Intl.DateTimeFormat("zh-CN", {
     month: "long",
     day: "numeric",
-    weekday: "long",
+    weekday: "short",
   }).format(new Date(clock.value)),
 );
 const liveLabels = {
-  connected: "实时更新正常",
-  connecting: "正在连接",
-  reconnecting: "正在重新连接",
-  disconnected: "实时连接未建立",
+  connected: "实时流已连接",
+  connecting: "连接中",
+  reconnecting: "重连中",
+  disconnected: "实时流未建立",
 };
+
 const metrics = computed(() => [
   {
     key: "gateway",
@@ -140,7 +136,6 @@ const metrics = computed(() => [
     value: gatewayStatus.value.value,
     note: gatewayStatus.value.note,
     icon: Connection,
-    tone: "purple",
     status: gatewayStatus.value.online,
     offline: gatewayStatus.value.offline,
   },
@@ -151,7 +146,6 @@ const metrics = computed(() => [
     unit: "条",
     note: "本次服务运行期间",
     icon: ChatDotRound,
-    tone: "blue",
   },
   {
     key: "heartbeat",
@@ -161,9 +155,8 @@ const metrics = computed(() => [
       : "暂无心跳",
     note: bot.value.last_heartbeat_at
       ? formatTime(bot.value.last_heartbeat_at)
-      : "收到心跳后自动更新",
+      : "收到心跳后更新",
     icon: Timer,
-    tone: "green",
     small: true,
   },
   {
@@ -171,15 +164,16 @@ const metrics = computed(() => [
     label: "消息发送",
     value: canSend.value ? "可发送" : "暂不可用",
     note: accountOnline.value === false
-      ? "QQ 账号已离线，请重新登录"
+      ? "QQ 账号已离线"
       : apiAvailable.value
         ? accountOnline.value === true ? "API 通道已就绪" : "账号状态待确认"
         : connected.value
-          ? "需要 API / Universal 连接"
-          : "网关连接后可用",
+          ? "需 API / Universal"
+          : "等待网关接入",
     icon: Promotion,
-    tone: "amber",
     small: true,
+    status: canSend.value,
+    offline: accountOnline.value === false,
   },
 ]);
 
@@ -189,11 +183,10 @@ const usernameInput = ref();
 const loginBusy = ref(false);
 const loginError = ref("");
 const loginRules = {
-  username: [
-    { required: true, message: "请输入管理员用户名", trigger: "blur" },
-  ],
-  secret: [{ required: true, message: "请输入管理员密码", trigger: "blur" }],
+  username: [{ required: true, message: "请输入管理员用户名", trigger: "submit" }],
+  secret: [{ required: true, message: "请输入管理员密码", trigger: "submit" }],
 };
+
 const manualRefreshing = ref(false);
 const selectedRecord = ref(null);
 const selectedSegmentIndex = ref(null);
@@ -204,23 +197,23 @@ function setView(key) {
   if (!Object.hasOwn(viewInfo, key)) return;
   activeView.value = key;
   menuOpen.value = false;
-  history.replaceState(null, "", `#${key}`);
+  history.replaceState(null, "", workspaceHash(activeView.value, settingsTab.value));
   window.scrollTo({ top: 0, behavior: "instant" });
+}
+function setSettingsTab(tab) {
+  settingsTab.value = tab;
+  if (activeView.value === "settings") history.replaceState(null, "", workspaceHash("settings", tab));
 }
 function showError(error) {
   if (error?.name !== "AbortError") ElMessage.error(errorMessage(error));
 }
 async function submitLogin() {
-  if (
-    loginBusy.value ||
-    !(await loginFormRef.value.validate().catch(() => false))
-  )
-    return;
+  if (loginBusy.value || !(await loginFormRef.value.validate().catch(() => false))) return;
   loginBusy.value = true;
   loginError.value = "";
   try {
     await dashboard.login(loginForm.username, loginForm.secret, loginForm.remember);
-    ElMessage.success("登录成功");
+    ElMessage.success("欢迎回到樱花猫工作空间");
   } catch (error) {
     if (error.name !== "AbortError") loginError.value = error.message;
   } finally {
@@ -243,7 +236,7 @@ async function refreshDashboard() {
     await dashboard.refresh();
     if (apiAvailable.value) await dashboard.refreshProfile();
     if (!sessionIsCurrent(epoch)) return;
-    ElMessage.success("数据已更新");
+    ElMessage.success("状态已同步");
   } catch (error) {
     showError(error);
   } finally {
@@ -262,8 +255,12 @@ function onResize() {
   isMobile.value = window.innerWidth < 761;
 }
 function onHashChange() {
-  const key = location.hash.slice(1);
-  setView(Object.hasOwn(viewInfo, key) ? key : "overview");
+  const route = parseWorkspaceHash(location.hash);
+  activeView.value = route.view;
+  settingsTab.value = route.settingsTab;
+  menuOpen.value = false;
+  if (location.hash !== route.canonicalHash) history.replaceState(null, "", route.canonicalHash);
+  window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 watch(
@@ -292,9 +289,7 @@ watch(
 onMounted(async () => {
   window.addEventListener("resize", onResize);
   window.addEventListener("hashchange", onHashChange);
-  clockTimer = setInterval(() => {
-    clock.value = Date.now();
-  }, 30_000);
+  clockTimer = setInterval(() => { clock.value = Date.now(); }, 30_000);
   await dashboard.initialize();
   if (!authenticated.value) {
     await nextTick();
@@ -309,150 +304,239 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <!-- Boot loader with orbital sakura mark -->
   <div v-if="initializing" class="boot-screen" role="status">
-    <div class="boot-mark">OB</div>
-    <el-icon class="is-loading"><Loading /></el-icon>
-    <p>正在连接工作台…</p>
-  </div>
-  <div v-else-if="!authenticated" class="login-page">
-    <div class="login-theme-switcher"><ThemeSwitcher /></div>
-    <div class="login-layout">
-      <section class="login-introduction">
-        <div class="login-brand">
-          <span class="brand-symbol"
-            ><svg viewBox="0 0 32 32">
-              <rect
-                x="5"
-                y="6"
-                width="9"
-                height="20"
-                rx="4.5"
-                fill="currentColor"
-              />
-              <rect
-                x="18"
-                y="6"
-                width="9"
-                height="10"
-                rx="4.5"
-                fill="currentColor"
-              />
-              <rect
-                x="18"
-                y="20"
-                width="9"
-                height="6"
-                rx="3"
-                fill="currentColor"
-                opacity=".55"
-              /></svg></span
-          ><strong>樱花猫</strong>
-        </div>
-        <p class="eyebrow">你的 ONEBOT 管理工作台</p>
-        <h1>连接每一刻，<br />消息尽在掌握。</h1>
-        <p class="login-description">
-          实时事件、网关状态与消息发送，<br
-            class="desktop-break"
-          />在一个清晰的工作空间里完成。
-        </p>
-        <div class="login-illustration" aria-hidden="true">
-          <div class="orbit orbit-one" />
-          <div class="orbit orbit-two" />
-          <div class="illustration-node node-chat">
-            <el-icon><ChatDotRound /></el-icon>
-          </div>
-          <div class="illustration-node node-bell">
-            <el-icon><Bell /></el-icon>
-          </div>
-          <div class="illustration-node node-link">
-            <el-icon><Connection /></el-icon>
-          </div>
-          <div class="illustration-core">
-            <Connection /><span>ONEBOT 11</span>
-          </div>
-          <span class="orbit-spark spark-one" /><span
-            class="orbit-spark spark-two"
-          />
-        </div>
-        <div class="login-benefits">
-          <span
-            ><el-icon><CircleCheck /></el-icon>实时事件</span
-          ><span
-            ><el-icon><CircleCheck /></el-icon>统一管理</span
-          ><span
-            ><el-icon><CircleCheck /></el-icon>安全登录</span
-          >
-        </div>
-      </section>
-      <el-card class="login-card" shadow="never">
-        <div class="login-card-heading">
-          <span class="login-lock"
-            ><el-icon><Lock /></el-icon
-          ></span>
-          <h2>欢迎回来</h2>
-          <p>使用管理员账号登录工作台</p>
-        </div>
-        <el-form
-          ref="loginFormRef"
-          :model="loginForm"
-          :rules="loginRules"
-          label-position="top"
-          size="large"
-          @submit.prevent="submitLogin"
-        >
-          <el-form-item label="用户名" prop="username"
-            ><el-input
-              id="login-username"
-              ref="usernameInput"
-              v-model="loginForm.username"
-              autocomplete="username"
-              placeholder="请输入管理员用户名"
-              :prefix-icon="User"
-          /></el-form-item>
-          <el-form-item label="密码" prop="secret"
-            ><el-input
-              id="login-password"
-              v-model="loginForm.secret"
-              type="password"
-              show-password
-              autocomplete="current-password"
-              placeholder="请输入管理员密码"
-              :prefix-icon="Lock"
-          /></el-form-item>
-          <el-checkbox v-model="loginForm.remember" class="login-remember" :disabled="loginBusy">
-            保存 Token（30 天免登录）
-          </el-checkbox>
-          <el-alert
-            v-if="loginError || sessionError"
-            :title="loginError || sessionError"
-            type="error"
-            :closable="false"
-            show-icon
-            class="login-error"
-          />
-          <el-button
-            id="login-button"
-            class="login-submit"
-            type="primary"
-            native-type="submit"
-            size="large"
-            :loading="loginBusy"
-            >{{ loginBusy ? "正在登录" : "登录工作台"
-            }}<el-icon v-if="!loginBusy"><ArrowRight /></el-icon
-          ></el-button>
-        </el-form>
-        <p class="login-session">
-          <el-icon><Lock /></el-icon>{{ loginForm.remember ? "登录状态保留 30 天，退出登录后立即失效" : "管理员专用 · 未勾选时登录有效期 12 小时" }}
-        </p>
-      </el-card>
+    <div class="boot-orbit" aria-hidden="true">
+      <span class="boot-ring" />
+      <span class="boot-emblem">
+        <svg viewBox="0 0 32 32">
+          <path d="M16 16C6 17 4 9 8 7c4-2 8 3 8 9Z" fill="currentColor" />
+          <path d="M16 16C12 7 18 2 21 5c4 3 1 8-5 11Z" fill="currentColor" opacity=".82" />
+          <path d="M16 16C23 8 30 13 27 18c-2 4-8 3-11-2Z" fill="currentColor" />
+          <path d="M16 16C26 19 24 27 19 27c-5 0-6-6-3-11Z" fill="currentColor" opacity=".82" />
+          <path d="M16 16C17 26 9 29 6 24c-2-4 3-8 10-8Z" fill="currentColor" />
+        </svg>
+      </span>
     </div>
+    <p>正在唤醒樱花猫工作台…</p>
+  </div>
+
+  <!-- Editorial Zen-Gate Login Pavilion -->
+  <div v-else-if="!authenticated" class="login-page">
+    <div class="login-ambient" aria-hidden="true">
+      <span class="ambient-petal petal-1" />
+      <span class="ambient-petal petal-2" />
+      <span class="ambient-petal petal-3" />
+    </div>
+
+    <header class="login-bar">
+      <div class="login-brand">
+        <span class="brand-symbol" aria-hidden="true">
+          <svg viewBox="0 0 32 32">
+            <path d="M16 16C6 17 4 9 8 7c4-2 8 3 8 9Z" fill="currentColor" />
+            <path d="M16 16C12 7 18 2 21 5c4 3 1 8-5 11Z" fill="currentColor" opacity=".82" />
+            <path d="M16 16C23 8 30 13 27 18c-2 4-8 3-11-2Z" fill="currentColor" />
+            <path d="M16 16C26 19 24 27 19 27c-5 0-6-6-3-11Z" fill="currentColor" opacity=".82" />
+            <path d="M16 16C17 26 9 29 6 24c-2-4 3-8 10-8Z" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <strong>樱花<span>猫</span></strong>
+          <small>ONEBOT 11 CONSOLE</small>
+        </span>
+      </div>
+      <div class="login-theme-switcher"><ThemeSwitcher /></div>
+    </header>
+
+    <main class="login-stage">
+      <div class="login-pavilion">
+        <section class="login-showcase">
+          <span class="showcase-tag">ONEBOT 11 · ATELIER</span>
+          <h1>沉静精密的<br /><em>机器人观测台。</em></h1>
+          <p class="login-description">
+            连接 NapCat 反向 WebSocket，实时观测消息脉络、追踪协议日志，并由服务端统一守护你的回复边界与模型凭据。
+          </p>
+
+          <div class="login-conduit" aria-hidden="true">
+            <div class="conduit-node">
+              <span class="conduit-icon"><Connection /></span>
+              <strong>NapCat 网关</strong>
+              <small>反向 WS / HTTP</small>
+            </div>
+            <span class="conduit-track"><i /></span>
+            <div class="conduit-node">
+              <span class="conduit-icon"><ChatDotRound /></span>
+              <strong>规则与消息</strong>
+              <small>白名单与唤醒词</small>
+            </div>
+            <span class="conduit-track"><i /></span>
+            <div class="conduit-node">
+              <span class="conduit-icon"><Promotion /></span>
+              <strong>AI 对话</strong>
+              <small>多协议模型接入</small>
+            </div>
+          </div>
+
+          <ul class="login-seals">
+            <li><el-icon><CircleCheck /></el-icon>实时双向推送</li>
+            <li><el-icon><CircleCheck /></el-icon>服务端规则校验</li>
+            <li><el-icon><CircleCheck /></el-icon>0600 凭据隔离</li>
+          </ul>
+        </section>
+
+        <section class="login-vault">
+          <div class="login-card-heading">
+            <span class="login-lock" aria-hidden="true"><el-icon><Lock /></el-icon></span>
+            <div>
+              <p class="login-card-kicker">ADMIN ACCESS</p>
+              <h2>管理员登录</h2>
+            </div>
+          </div>
+
+          <el-form
+            ref="loginFormRef"
+            :model="loginForm"
+            :rules="loginRules"
+            label-position="top"
+            size="large"
+            @submit.prevent="submitLogin"
+          >
+            <el-form-item label="管理员账号" prop="username">
+              <el-input
+                id="login-username"
+                ref="usernameInput"
+                v-model="loginForm.username"
+                autocomplete="username"
+                placeholder="请输入管理员用户名"
+                :prefix-icon="User"
+              />
+            </el-form-item>
+            <el-form-item label="管理员密码" prop="secret">
+              <el-input
+                id="login-password"
+                v-model="loginForm.secret"
+                type="password"
+                show-password
+                autocomplete="current-password"
+                placeholder="请输入管理员密码"
+                :prefix-icon="Lock"
+              />
+            </el-form-item>
+            <el-checkbox v-model="loginForm.remember" class="login-remember" :disabled="loginBusy">
+              保存 Token（30 天免登录）
+            </el-checkbox>
+            <el-alert
+              v-if="loginError || sessionError"
+              :title="loginError || sessionError"
+              type="error"
+              :closable="false"
+              show-icon
+              class="login-error"
+            />
+            <el-button
+              id="login-button"
+              class="login-submit"
+              type="primary"
+              native-type="submit"
+              size="large"
+              :loading="loginBusy"
+            >
+              <span>{{ loginBusy ? "正在验证凭据…" : "进入工作台" }}</span>
+              <el-icon v-if="!loginBusy" class="submit-arrow"><ArrowRight /></el-icon>
+            </el-button>
+          </el-form>
+
+          <p class="login-session">
+            <el-icon><Lock /></el-icon>
+            <span>{{ loginForm.remember ? "本次登录状态将安全保留 30 天，主动退出立即失效" : "未勾选时为 12 小时内存会话，服务重启后需重新登录" }}</span>
+          </p>
+        </section>
+      </div>
+    </main>
+
     <footer class="login-footer">
-      樱花猫 <span>·</span> OneBot 11 管理台
+      <span>樱花猫 v{{ appVersion }}</span>
+      <i aria-hidden="true" />
+      <span>OneBot 11 控制台</span>
     </footer>
   </div>
-  <div v-else class="workspace-shell" :class="{ 'workspace-overview': activeView === 'overview', 'workspace-terminal': activeView === 'logs' }">
-    <aside class="sidebar">
+
+  <!-- Authenticated Floating-Dock Workspace Shell -->
+  <div
+    v-else
+    class="workspace-shell"
+    :class="{ 'workspace-overview': activeView === 'overview', 'workspace-terminal': activeView === 'logs' }"
+  >
+    <!-- Desktop Floating Command Dock -->
+    <header class="command-dock" aria-label="主导航栏">
+      <div class="command-dock-inner">
+        <AppSidebar
+          mode="dock"
+          :active-view="activeView"
+          :connected="connected"
+          :gateway-status="gatewayStatus"
+          :self-id="bot.self_id || ''"
+          @navigate="setView"
+          @logout="signOut"
+        >
+          <template #actions>
+            <div class="dock-utilities">
+              <ThemeSwitcher />
+              <el-tooltip content="刷新状态与资料" placement="bottom">
+                <el-button
+                  class="dock-icon-btn"
+                  circle
+                  :icon="Refresh"
+                  :loading="manualRefreshing"
+                  aria-label="刷新数据"
+                  @click="refreshDashboard"
+                />
+              </el-tooltip>
+            </div>
+          </template>
+        </AppSidebar>
+      </div>
+    </header>
+
+    <!-- Mobile Compact Header -->
+    <header class="mobile-header">
+      <div class="mobile-header-leading">
+        <el-button
+          class="mobile-menu"
+          text
+          circle
+          :icon="Menu"
+          aria-label="打开导航"
+          @click="menuOpen = true"
+        />
+        <span class="mobile-title">
+          <strong>{{ currentView.title }}</strong>
+          <small>樱花猫</small>
+        </span>
+      </div>
+      <div class="mobile-header-actions">
+        <ThemeSwitcher />
+        <el-button
+          class="dock-icon-btn"
+          circle
+          :icon="Refresh"
+          :loading="manualRefreshing"
+          aria-label="刷新数据"
+          @click="refreshDashboard"
+        />
+      </div>
+    </header>
+
+    <!-- Mobile Navigation Drawer -->
+    <el-drawer
+      v-model="menuOpen"
+      direction="ltr"
+      :with-header="false"
+      size="272px"
+      class="navigation-drawer"
+    >
       <AppSidebar
+        mode="drawer"
         :active-view="activeView"
         :connected="connected"
         :gateway-status="gatewayStatus"
@@ -460,75 +544,40 @@ onUnmounted(() => {
         @navigate="setView"
         @logout="signOut"
       />
-    </aside>
-    <el-drawer
-      v-model="menuOpen"
-      direction="ltr"
-      :with-header="false"
-      size="252px"
-      class="navigation-drawer"
-      ><AppSidebar
-        :active-view="activeView"
-        :connected="connected"
-        :gateway-status="gatewayStatus"
-        :self-id="bot.self_id || ''"
-        @navigate="setView"
-        @logout="signOut"
-    /></el-drawer>
+    </el-drawer>
+
     <main class="workspace-main">
-      <header class="topbar">
-        <div class="topbar-leading">
-          <el-button
-            class="mobile-menu"
-            text
-            circle
-            :icon="Menu"
-            aria-label="打开导航"
-            @click="menuOpen = true"
-          /><el-breadcrumb separator="/"
-            ><el-breadcrumb-item>工作空间</el-breadcrumb-item
-            ><el-breadcrumb-item>{{
-              currentView.title
-            }}</el-breadcrumb-item></el-breadcrumb
-          >
-        </div>
-        <div class="topbar-actions">
-          <ThemeSwitcher />
-          <span
-            class="live-chip"
-            :class="{ online: streamStatus === 'connected' }"
-            ><i
-              class="status-pip"
-              :class="{ online: streamStatus === 'connected' }"
-            />{{ liveLabels[streamStatus] }}</span
-          ><span class="today">{{ today }}</span
-          ><el-tooltip content="刷新数据" placement="bottom"
-            ><el-button
-              circle
-              :icon="Refresh"
-              :loading="manualRefreshing"
-              aria-label="刷新数据"
-              @click="refreshDashboard"
-          /></el-tooltip>
-        </div>
-      </header>
-      <div class="page-content" :class="{ 'overview-page': activeView === 'overview', 'terminal-page': activeView === 'logs' }">
-        <div class="page-heading">
-          <div>
-            <p class="eyebrow">
-              {{ currentView.eyebrow }}<span class="eyebrow-line" />
-            </p>
-            <h1>{{ currentView.title }}</h1>
-            <p>{{ currentView.description }}</p>
+      <div
+        class="page-content"
+        :class="{ 'overview-page': activeView === 'overview', 'terminal-page': activeView === 'logs' }"
+      >
+        <div class="page-masthead" :key="activeView">
+          <div class="masthead-copy">
+            <p class="eyebrow">{{ currentView.eyebrow }}</p>
+            <div class="masthead-title-row">
+              <h1>{{ currentView.title }}</h1>
+              <span class="live-chip" :class="{ online: streamStatus === 'connected' }">
+                <i class="status-pip" :class="{ online: streamStatus === 'connected' }" />
+                {{ liveLabels[streamStatus] }}
+              </span>
+            </div>
+            <p class="masthead-desc">{{ currentView.description }}</p>
           </div>
-          <el-tag
-            v-if="activeView === 'setup'"
-            :type="gatewayStatus.online ? 'success' : gatewayStatus.offline ? 'danger' : 'info'"
-            effect="light"
-            round
-            >{{ gatewayStatus.label }}</el-tag
-          >
+          <div class="masthead-meta">
+            <span class="today-pill">{{ today }}</span>
+            <button
+              v-if="activeView === 'overview'"
+              type="button"
+              class="masthead-cta"
+              @click="setSettingsTab('connection'); setView('settings')"
+            >
+              <el-icon><Connection /></el-icon>
+              <span>接入配置</span>
+              <el-icon class="cta-arrow"><ArrowRight /></el-icon>
+            </button>
+          </div>
         </div>
+
         <el-alert
           v-if="sessionError"
           :title="sessionError"
@@ -538,126 +587,174 @@ onUnmounted(() => {
           class="connection-alert"
         />
 
-        <section v-if="activeView === 'overview'" class="overview-view">
-          <el-card class="bot-profile-card" shadow="never">
-            <div class="bot-profile-heading"><h2>机器人账号</h2></div>
-            <div class="bot-profile-content">
-              <el-avatar :size="72" :src="accountProfile?.avatar_url || ''" alt="机器人头像" class="bot-profile-avatar">
-                <el-icon><User /></el-icon>
-              </el-avatar>
-              <div class="bot-profile-name">
-                <span>用户名</span>
-                <strong>{{ profileNickname }}</strong>
+        <Transition name="view" mode="out-in">
+          <!-- Asymmetric Bento Observatory Overview -->
+          <section v-if="activeView === 'overview'" key="overview" class="overview-view">
+            <aside class="observatory-rail" aria-label="机器人身份与运行指标">
+              <article class="bot-identity-card">
+                <div class="identity-top">
+                  <div
+                    class="identity-avatar-wrap"
+                    :class="{ online: gatewayStatus.online, offline: gatewayStatus.offline }"
+                  >
+                    <el-avatar :size="58" :src="accountProfile?.avatar_url || ''" alt="机器人头像" class="bot-profile-avatar">
+                      <el-icon><User /></el-icon>
+                    </el-avatar>
+                    <span
+                      class="identity-beacon"
+                      :class="{ online: gatewayStatus.online, offline: gatewayStatus.offline }"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div class="identity-heading">
+                    <span class="identity-eyebrow">ACTIVE BOT · ONEBOT 11</span>
+                    <h2>{{ profileNickname }}</h2>
+                    <div class="identity-badges">
+                      <span class="identity-pill">QQ {{ profileAccount }}</span>
+                      <span class="identity-pill is-level">{{ profileLevel }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div
+                  class="identity-status-bar"
+                  :class="{ online: gatewayStatus.online, offline: gatewayStatus.offline }"
+                >
+                  <i
+                    class="status-pip"
+                    :class="{ online: gatewayStatus.online, offline: gatewayStatus.offline }"
+                  />
+                  <span>{{ gatewayStatus.label }}</span>
+                </div>
+              </article>
+
+              <div class="telemetry-matrix" aria-label="运行概况">
+                <article
+                  v-for="(metric, index) in metrics"
+                  :key="metric.key"
+                  class="telemetry-tile"
+                  :class="{ 'is-online': metric.status, 'is-offline': metric.offline }"
+                  :style="{ '--stagger': index }"
+                >
+                  <div class="telemetry-head">
+                    <span>{{ metric.label }}</span>
+                    <el-icon class="telemetry-icon"><component :is="metric.icon" /></el-icon>
+                  </div>
+                  <div class="telemetry-value" :class="{ 'is-compact': metric.small }">
+                    {{ metric.value }}<small v-if="metric.unit">{{ metric.unit }}</small>
+                  </div>
+                  <p class="telemetry-note">{{ metric.note }}</p>
+                </article>
               </div>
-              <div class="bot-profile-field">
-                <span>账号</span><strong>{{ profileAccount }}</strong>
-              </div>
-              <div class="bot-profile-field">
-                <span>等级</span><strong>{{ profileLevel }}</strong>
-              </div>
+
+              <nav class="studio-shortcuts" aria-label="快捷配置">
+                <button type="button" class="shortcut-pill" @click="setSettingsTab('basic'); setView('settings')">
+                  <span class="shortcut-badge"><el-icon><ChatDotRound /></el-icon></span>
+                  <span class="shortcut-text">
+                    <strong>回复规则与自动回复</strong>
+                    <small>群聊唤醒词与私聊白名单</small>
+                  </span>
+                  <el-icon class="shortcut-arrow"><ArrowRight /></el-icon>
+                </button>
+                <button type="button" class="shortcut-pill" @click="setSettingsTab('providers'); setView('settings')">
+                  <span class="shortcut-badge"><el-icon><Promotion /></el-icon></span>
+                  <span class="shortcut-text">
+                    <strong>AI 模型与供应商</strong>
+                    <small>管理多协议模型与能力目录</small>
+                  </span>
+                  <el-icon class="shortcut-arrow"><ArrowRight /></el-icon>
+                </button>
+                <button type="button" class="shortcut-pill" @click="setSettingsTab('connection'); setView('settings')">
+                  <span class="shortcut-badge"><el-icon><Connection /></el-icon></span>
+                  <span class="shortcut-text">
+                    <strong>NapCat 接入向导</strong>
+                    <small>生成反向 WebSocket 条目</small>
+                  </span>
+                  <el-icon class="shortcut-arrow"><ArrowRight /></el-icon>
+                </button>
+              </nav>
+            </aside>
+
+            <div class="observatory-stage">
+              <MessageFeed :items="events" :self-id="bot.self_id || ''" @preview="openPreview" />
             </div>
-          </el-card>
-          <MessageFeed :items="events" :self-id="bot.self_id || ''" @preview="openPreview" />
-          <div class="metrics-grid">
-            <el-card
-              v-for="metric in metrics"
-              :key="metric.key"
-              class="metric-card"
-              shadow="never"
-              ><div class="metric-heading">
-                <span>{{ metric.label }}</span
-                ><span class="metric-icon" :class="metric.tone"
-                  ><el-icon><component :is="metric.icon" /></el-icon
-                ></span>
-              </div>
-              <div
-                class="metric-value"
-                :class="{
-                  'metric-value-small': metric.small,
-                  'value-online': metric.status,
-                  'value-offline': metric.offline,
-                }"
-              >
-                {{ metric.value
-                }}<small v-if="metric.unit">{{ metric.unit }}</small>
-              </div>
-              <p class="metric-note">{{ metric.note }}</p></el-card
-            >
-          </div>
-        </section>
+          </section>
 
-        <section v-else-if="activeView === 'logs'" class="logs-view">
-          <LogTerminal :items="logs" :live-status="streamStatus" />
-        </section>
+          <section v-else-if="activeView === 'logs'" key="logs" class="logs-view">
+            <LogTerminal :items="logs" :live-status="streamStatus" />
+          </section>
 
-        <section v-else-if="activeView === 'settings'" class="settings-view">
-          <BotSettings
-            :load-settings="dashboard.loadSettings"
-            :save-settings="dashboard.saveSettings"
-            :load-provider-settings="dashboard.loadProviderSettings"
-            :save-provider-settings="dashboard.saveProviderSettings"
-            :fetch-provider-models="dashboard.fetchProviderModels"
-          />
-        </section>
+          <section v-else-if="activeView === 'settings'" key="settings" class="settings-view">
+            <BotSettings
+              :load-settings="dashboard.loadSettings"
+              :save-settings="dashboard.saveSettings"
+              :load-provider-settings="dashboard.loadProviderSettings"
+              :save-provider-settings="dashboard.saveProviderSettings"
+              :fetch-provider-models="dashboard.fetchProviderModels"
+              :initial-tab="settingsTab"
+              :gateway-status="gatewayStatus"
+              @tab-change="setSettingsTab"
+            />
+          </section>
 
-        <section v-else-if="activeView === 'updates'" class="updates-view">
-          <SystemUpdates
-            :load-version="dashboard.loadSystemVersion"
-            :check-updates="dashboard.checkSystemUpdates"
-            :save-settings="dashboard.saveUpdateSettings"
-            :start-update="dashboard.requestSystemUpdate"
-          />
-        </section>
-        <section v-else class="setup-view">
-          <ConnectionGuide :gateway-status="gatewayStatus" />
-        </section>
+          <section v-else-if="activeView === 'updates'" key="updates" class="updates-view">
+            <SystemUpdates
+              :load-version="dashboard.loadSystemVersion"
+              :check-updates="dashboard.checkSystemUpdates"
+              :save-settings="dashboard.saveUpdateSettings"
+              :start-update="dashboard.requestSystemUpdate"
+            />
+          </section>
+        </Transition>
+
         <footer class="page-footer">
-          <span>樱花猫 v{{ appVersion }} <span>·</span> OneBot 11 管理台</span
-          ><span
-            >{{ lastUpdated ? `更新于 ${formatTime(lastUpdated)}` : "等待数据"
-            }}<i />消息与日志在重启后清空</span
-          >
+          <span>樱花猫 v{{ appVersion }} · OneBot 11 工作空间</span>
+          <span>{{ lastUpdated ? `同步于 ${formatTime(lastUpdated)}` : "等待状态同步" }} · 内存消息重启后清空</span>
         </footer>
       </div>
     </main>
+
+    <!-- Media & Card Preview Drawer -->
     <el-drawer
       v-model="detailOpen"
       :title="detailTitle"
-      :size="isMobile ? '100%' : '560px'"
+      :size="isMobile ? '100%' : '540px'"
       class="detail-drawer"
       destroy-on-close
     >
       <template v-if="selectedRecord">
         <div class="detail-labels">
-          <el-tag :type="eventKind(selectedRecord).tagType">{{
-            eventKind(selectedRecord).label
-          }}</el-tag>
-          <el-tag :type="selectedRecord.source === 'preview' ? 'warning' : 'info'">{{
-            sourceLabel(selectedRecord.source)
-          }}</el-tag>
+          <el-tag :type="eventKind(selectedRecord).tagType" effect="light" round>
+            {{ eventKind(selectedRecord).label }}
+          </el-tag>
+          <el-tag :type="selectedRecord.source === 'preview' ? 'warning' : 'info'" effect="light" round>
+            {{ sourceLabel(selectedRecord.source) }}
+          </el-tag>
         </div>
         <div class="detail-conversation">
-          <EventAvatar :item="selectedRecord" :size="48" />
-          <div><strong>{{ eventActor(selectedRecord) }}</strong><span>{{ eventContext(selectedRecord) }}</span></div>
+          <EventAvatar :item="selectedRecord" :size="46" />
+          <div>
+            <strong>{{ eventActor(selectedRecord) }}</strong>
+            <span>{{ eventContext(selectedRecord) }}</span>
+          </div>
         </div>
         <EventMessageDetail
           :key="`${selectedRecord.id}:${selectedSegmentIndex}`"
           :item="selectedRecord"
           :segment-index="selectedSegmentIndex"
         />
-        <el-descriptions :column="1" border>
-          <el-descriptions-item label="接收时间">{{
-            formatTime(selectedRecord.received_at, true)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="发送者">{{
-            eventActor(selectedRecord)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="会话">{{
-            eventContext(selectedRecord)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="机器人账号">{{
-            selectedRecord.payload?.self_id || "—"
-          }}</el-descriptions-item>
+        <el-descriptions :column="1" border class="detail-meta-list">
+          <el-descriptions-item label="接收时间">
+            {{ formatTime(selectedRecord.received_at, true) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="发送者">
+            {{ eventActor(selectedRecord) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="会话">
+            {{ eventContext(selectedRecord) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="机器人账号">
+            {{ selectedRecord.payload?.self_id || "—" }}
+          </el-descriptions-item>
         </el-descriptions>
       </template>
     </el-drawer>

@@ -52,15 +52,14 @@ function assertStatusClasses(html, { online, offline }) {
   }
 }
 
-test('The sidebar includes system updates alongside overview, logs, bot settings and setup', async () => {
+test('The sidebar groups connection setup within bot settings instead of a separate entry', async () => {
   const { html } = await renderSidebar({ status: 'connected', self_id: '10001', account_online: true })
-  assert.deepEqual([...html.matchAll(/data-navigation="([^"]+)"/g)].map(match => match[1]), ['overview', 'logs', 'settings', 'setup', 'updates'])
+  assert.deepEqual([...html.matchAll(/data-navigation="([^"]+)"/g)].map(match => match[1]), ['overview', 'logs', 'settings', 'updates'])
   assert.match(html, /工作台/)
   assert.match(html, /运行日志/)
   assert.match(html, /机器人设置/)
-  assert.match(html, /接入配置/)
   assert.match(html, /系统更新/)
-  assert.doesNotMatch(html, /事件流|nav-count|data-navigation="events"/)
+  assert.doesNotMatch(html, /接入配置|事件流|nav-count|data-navigation="(?:events|setup)"/)
 })
 
 test('The real sidebar renders an offline QQ account without green gateway indicators', async () => {

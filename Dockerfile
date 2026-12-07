@@ -4,7 +4,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY vite.config.mjs ./
+COPY scripts/provider-catalog-browser.mjs ./scripts/provider-catalog-browser.mjs
 COPY frontend ./frontend
+COPY shared ./shared
 RUN npm run build
 
 FROM node:22-alpine AS updater
@@ -22,7 +24,7 @@ CMD ["node", "updater/worker.js"]
 
 FROM node:22-alpine AS runtime
 
-ARG APP_VERSION=0.0.1
+ARG APP_VERSION=0.0.2
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.source="https://github.com/linjianyan0229/Cherry-blossoms" \
       org.opencontainers.image.version=$APP_VERSION \
@@ -39,6 +41,8 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 
 COPY --chown=node:node release-config.json ./
 COPY --chown=node:node src ./src
+COPY --chown=node:node shared ./shared
+COPY --chown=node:node THIRD_PARTY_NOTICES.md ./
 COPY --from=build --chown=node:node /app/dist ./dist
 
 USER node

@@ -3,28 +3,43 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SETTINGS_KEYS = ['trigger_commands', 'user_whitelist', 'group_whitelist'];
+const SETTINGS_STORAGE_KEYS = [...SETTINGS_KEYS, 'auto_reply_enabled'];
 const MAX_INPUT_ENTRIES = 1000;
 const MAX_SETTINGS_BYTES = 64 * 1024;
 const POSITIVE_ID = /^[1-9]\d{0,19}$/;
 const EVENT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const CQ_PATTERN = /\[CQ:[a-zA-Z0-9_-]+(?:,[^\]]*)?\]/;
 const CQ_ENTITIES = { '&amp;': '&', '&#91;': '[', '&#93;': ']', '&#44;': ',' };
+const AUTO_REPLY_SEGMENT_LABELS = {
+  reply: '引用消息，未读取被引用的内容', image: '图片，未读取内容',
+  record: '语音，未转写内容', video: '视频，未读取内容', file: '文件，未读取内容',
+  forward: '合并转发，未读取内容', node: '转发消息，未读取内容',
+  face: '表情', mface: '商城表情', at: '提及用户',
+  share: '链接分享，未读取内容', contact: '联系人分享', location: '位置分享',
+  music: '音乐分享，未读取内容', xml: '卡片，未读取内容', json: '卡片，未读取内容',
+  poke: '戳一戳', dice: '骰子', rps: '猜拳', anonymous: '匿名消息',
+  shake: '窗口抖动', gift: '礼物', tts: '文字转语音，未读取内容',
+};
+const MAX_AUTO_REPLY_SEGMENTS = 128;
 
 function settingsError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
 function emptySettings() {
-  return { trigger_commands: [], user_whitelist: [], group_whitelist: [] };
+  return { trigger_commands: [], user_whitelist: [], group_whitelist: [], auto_reply_enabled: false };
 }
 
 function normalizeSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).length !== SETTINGS_KEYS.length
-    || SETTINGS_KEYS.some(key => !Object.hasOwn(value, key))) {
+    || ![SETTINGS_KEYS.length, SETTINGS_STORAGE_KEYS.length].includes(Object.keys(value).length)
+    || SETTINGS_KEYS.some(key => !Object.hasOwn(value, key))
+    || Object.keys(value).some(key => !SETTINGS_STORAGE_KEYS.includes(key))
+    || (Object.hasOwn(value, 'auto_reply_enabled') && typeof value.auto_reply_enabled !== 'boolean')) {
     throw settingsError(400, '请提交触发命令、用户白名单和群白名单三个完整数组。');
   }
   const result = emptySettings();
+  result.auto_reply_enabled = value.auto_reply_enabled ?? false;
   for (const key of SETTINGS_KEYS) {
     const list = value[key];
     if (!Array.isArray(list) || list.length > MAX_INPUT_ENTRIES) {
@@ -60,7 +75,9 @@ function createBotSettingsStore({ filePath }) {
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SETTINGS_BYTES) throw new Error('Invalid settings file.');
     const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!saved || saved.version !== 1 || Object.keys(saved).length !== 2 || !Object.hasOwn(saved, 'settings')) throw new Error('Invalid settings version.');
+    if (!saved || ![1, 2].includes(saved.version) || Object.keys(saved).length !== 2 || !Object.hasOwn(saved, 'settings')
+      || (saved.version === 1 && Object.hasOwn(saved.settings, 'auto_reply_enabled'))
+      || (saved.version === 2 && !Object.hasOwn(saved.settings, 'auto_reply_enabled'))) throw new Error('Invalid settings version.');
     current = normalizeSettings(saved.settings);
     fs.chmodSync(filePath, 0o600);
   } catch (error) {
@@ -70,7 +87,8 @@ function createBotSettingsStore({ filePath }) {
   }
 
   function get() {
-    return Object.fromEntries(SETTINGS_KEYS.map(key => [key, [...current[key]]]));
+    return { ...Object.fromEntries(SETTINGS_KEYS.map(key => [key, [...current[key]]])),
+      auto_reply_enabled: current.auto_reply_enabled };
   }
 
   function put(value) {
@@ -82,7 +100,7 @@ function createBotSettingsStore({ filePath }) {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       descriptor = fs.openSync(temporary, 'wx', 0o600);
       fs.fchmodSync(descriptor, 0o600);
-      fs.writeFileSync(descriptor, JSON.stringify({ version: 1, settings: candidate }), 'utf8');
+      fs.writeFileSync(descriptor, JSON.stringify({ version: 2, settings: candidate }), 'utf8');
       fs.fsyncSync(descriptor);
       fs.closeSync(descriptor);
       descriptor = undefined;
@@ -133,6 +151,71 @@ function rulesConfigured(settings) {
   return SETTINGS_KEYS.some(key => settings[key].length > 0);
 }
 
+function extractPrivateMessageText(payload) {
+  const message = payload?.message ?? payload?.raw_message;
+  let segments = message;
+  if (typeof message === 'string') {
+    segments = [];
+    const pattern = /\[CQ:([a-zA-Z0-9_-]+)(?:,[^\]]*)?\]/g;
+    let cursor = 0;
+    const appendText = value => {
+      // Parse CQ tokens before decoding entities so escaped user text cannot
+      // become a media segment. Never forward CQ attributes or media URLs.
+      if (/\[CQ:/i.test(value)) return false;
+      if (value) segments.push({ type: 'text', data: {
+        text: value.replace(/&(?:amp|#91|#93|#44);/g, entity => CQ_ENTITIES[entity]),
+      } });
+      return true;
+    };
+    for (const match of message.matchAll(pattern)) {
+      if (!appendText(message.slice(cursor, match.index))) return '';
+      segments.push({ type: match[1], data: {} });
+      if (segments.length > MAX_AUTO_REPLY_SEGMENTS) return '';
+      cursor = match.index + match[0].length;
+    }
+    if (!appendText(message.slice(cursor))) return '';
+  }
+  if (!Array.isArray(segments) || segments.length > MAX_AUTO_REPLY_SEGMENTS) return '';
+  let text = '';
+  for (const segment of segments) {
+    if (!segment || Array.isArray(segment) || typeof segment.type !== 'string'
+      || !/^[a-zA-Z0-9_-]{1,64}$/.test(segment.type)
+      || !segment.data || typeof segment.data !== 'object' || Array.isArray(segment.data)) return '';
+    if (segment.type === 'text') {
+      if (typeof segment.data.text !== 'string') return '';
+      text += segment.data.text;
+    } else {
+      const label = Object.hasOwn(AUTO_REPLY_SEGMENT_LABELS, segment.type)
+        ? AUTO_REPLY_SEGMENT_LABELS[segment.type] : '其他消息，未读取内容';
+      text += `[${label}]`;
+    }
+    if (text.length > 4000) return '';
+  }
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) return '';
+  return text.trim();
+}
+
+function eligiblePrivateAutoReply(settings, { event, sourceSelfId, currentSelfId }) {
+  if (!settings.auto_reply_enabled || !event || !['reverse-ws', 'http-post'].includes(event.source)) return null;
+  const payload = event.payload;
+  const account = oneBotId(currentSelfId);
+  const sourceAccount = oneBotId(sourceSelfId);
+  const sender = oneBotId(payload?.user_id);
+  if (payload?.post_type !== 'message' || payload.message_type !== 'private'
+    || !account || sourceAccount !== account || oneBotId(payload.self_id) !== sourceAccount
+    || !sender || sender === account
+    || (payload.sender?.user_id != null && oneBotId(payload.sender.user_id) !== sender)) return null;
+  const message = extractPrivateMessageText(payload);
+  if (!message) return null;
+  try {
+    authorizeReplyAction(settings, {
+      action: 'send_private_msg', params: { user_id: sender, message: 'reply' },
+      eventId: event.id, event, sourceSelfId: sourceAccount, currentSelfId: account,
+    });
+  } catch { return null; }
+  return { sourceSelfId: sourceAccount, userId: sender, message };
+}
+
 function authorizeReplyAction(settings, { action, params, eventId, event, sourceSelfId, currentSelfId }) {
   if (!['send_private_msg', 'send_group_msg'].includes(action) || !rulesConfigured(settings)) return null;
   if (typeof eventId !== 'string' || !EVENT_ID.test(eventId)) throw settingsError(400, '启用回复规则后，发送消息必须提供有效的 event_id。');
@@ -155,7 +238,9 @@ function authorizeReplyAction(settings, { action, params, eventId, event, source
     const list = privateMessage ? settings.user_whitelist : settings.group_whitelist;
     if (!list.includes(target)) throw settingsError(403, privateMessage ? '该用户未在用户白名单中。' : '该群未在群白名单中。');
   }
-  if (settings.trigger_commands.length) {
+  // Wake words scope to group conversations. Private replies still pass the
+  // same event provenance, account, target and whitelist checks above.
+  if (!privateMessage && settings.trigger_commands.length) {
     const text = leadingMessageText(payload);
     const matches = settings.trigger_commands.some(command => text.startsWith(command)
       && (text.length === command.length || /\s/u.test(text[command.length])));
@@ -164,4 +249,5 @@ function authorizeReplyAction(settings, { action, params, eventId, event, source
   return sourceAccount;
 }
 
-module.exports = { authorizeReplyAction, createBotSettingsStore, leadingMessageText, normalizeSettings, oneBotId, rulesConfigured };
+module.exports = { authorizeReplyAction, createBotSettingsStore, eligiblePrivateAutoReply, extractPrivateMessageText,
+  leadingMessageText, normalizeSettings, oneBotId, rulesConfigured };

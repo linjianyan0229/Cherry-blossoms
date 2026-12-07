@@ -6,6 +6,11 @@ services:
     image: ${CONSOLE_IMAGE:-onebot11-web-console:local}
     container_name: onebot11-web-console
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       NODE_ENV: production
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
@@ -23,7 +28,7 @@ services:
       - session-data:/app/data
       - update-state:/app/updates
     ports:
-      - "3003:3003"
+      - "3001:3003"
       - "3004:3004"
       - "3005:3005"
       - "3006:3006"

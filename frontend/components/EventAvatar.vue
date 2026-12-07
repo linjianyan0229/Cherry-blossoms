@@ -51,7 +51,6 @@ const failedSecondary = ref("");
   width: var(--event-avatar-size);
   height: var(--event-avatar-size);
   flex: 0 0 var(--event-avatar-size);
-  margin-top: 2px;
 }
 .event-avatar-main,
 .event-avatar-sender {
@@ -61,13 +60,14 @@ const failedSecondary = ref("");
   width: 100%;
   height: 100%;
   border-radius: 50%;
+  border: 1px solid var(--color-border);
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
 }
 .is-group .event-avatar-main {
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--color-info-soft);
   color: var(--color-info);
 }
@@ -81,8 +81,8 @@ const failedSecondary = ref("");
   position: absolute;
   right: -4px;
   bottom: -4px;
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   border: 2px solid var(--color-surface);
   font-size: 9px;
 }

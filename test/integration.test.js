@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { request } = require('node:http');
+const { createServer, request } = require('node:http');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -81,7 +81,7 @@ async function stopServer(child) {
   child.kill('SIGTERM');
   await exited;
 }
-async function startServer(t, environment = {}) {
+async function startServer(t, environment = {}, { registerCleanup = true } = {}) {
   const directory = environment.SESSION_STORE_PATH ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'onebot-integration-session-'));
   const sessionStorePath = directory ? path.join(directory, 'sessions.json') : environment.SESSION_STORE_PATH;
   const child = spawn(process.execPath, [path.join(root, 'src', 'server.js')], {
@@ -94,7 +94,7 @@ async function startServer(t, environment = {}) {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(async () => {
+  if (registerCleanup) t.after(async () => {
     await stopServer(child);
     if (directory) {
       assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir()));
@@ -869,7 +869,7 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
       assert.equal(response.headers.get('cache-control'), 'no-store');
     }
     let cookie = sessionCookie(await login(initialCredentials));
-    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [] };
+    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [], auto_reply_enabled: false };
     const read = await authorized(cookie, '/api/settings');
     assert.equal(read.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await read.json(), { settings: defaults });
@@ -919,7 +919,7 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
   await t.test('Reply rules validate received messages against current settings before forwarding', { timeout: 15000 }, async t => {
     await startServer(t);
     const cookie = sessionCookie(await login(initialCredentials));
-    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [] };
+    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [], auto_reply_enabled: false };
     const configure = async settings => assert.equal((await authorized(cookie, '/api/settings', {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings),
     })).status, 200);
@@ -946,9 +946,9 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
       adapter.send(JSON.stringify(payload));
       return (await received).data;
     };
-    const send = (event, params = { user_id: '20002', message: 'reply', event_id: 'not-an-upstream-parameter' }) => authorized(cookie, '/api/actions', {
+    const send = (event, params = { user_id: '20002', message: 'reply', event_id: 'not-an-upstream-parameter' }, action = 'send_private_msg') => authorized(cookie, '/api/actions', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'send_private_msg', params, ...(event ? { event_id: event.id } : {}) }),
+      body: JSON.stringify({ action, params, ...(event ? { event_id: event.id } : {}) }),
     });
     await configure({ ...defaults, trigger_commands: ['/help'], user_whitelist: ['20002'] });
     const event = await receive();
@@ -959,9 +959,11 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
     assert.equal(Object.hasOwn(forwarded[0], 'event_id'), false);
     assert.equal((await send(event, { user_id: '30003', message: 'wrong target' })).status, 403);
     await configure({ ...defaults, trigger_commands: ['/changed'], user_whitelist: ['20002'] });
-    assert.equal((await send(event)).status, 403, 'A previously allowed event must be checked against the latest rules.');
+    assert.equal((await send(event)).status, 200, 'Group wake words must not block private replies.');
+    await configure({ ...defaults, trigger_commands: ['/changed'], user_whitelist: ['20003'] });
+    assert.equal((await send(event)).status, 403, 'The latest whitelist must still apply to private replies.');
     await configure({ ...defaults, trigger_commands: ['/help'], user_whitelist: ['20002'] });
-    assert.equal((await send(await receive({ message: '[CQ:at,qq=10001]/help', message_segments: [{ type: 'text', data: { text: '/help' } }] }))).status, 403);
+    assert.equal((await send(await receive({ message: '[CQ:at,qq=10001]/help', message_segments: [{ type: 'text', data: { text: '/help' } }] }))).status, 200);
     assert.equal((await send(await receive({ post_type: 'message_sent' }))).status, 403);
     assert.equal((await send(await receive({ user_id: 10001 }))).status, 403);
     const preview = waitForEvent(stream, packet => packet.type === 'event' && packet.data.source === 'preview');
@@ -971,7 +973,239 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
       body: JSON.stringify({ action: 'get_status', params: {} }) })).status, 200, 'Read-only actions do not require a reply event.');
     await configure(defaults);
     assert.equal((await send()).status, 200, 'Clearing all rules restores the legacy send API.');
-    assert.equal(forwarded.length, 3, 'Rejected sends must never reach the adapter.');
+    assert.equal(forwarded.length, 5, 'Only the allowed private and read-only actions reach the adapter.');
+  });
+
+  await t.test('Group replies still require the current wake word on the received group event', { timeout: 15000 }, async t => {
+    await startServer(t);
+    const cookie = sessionCookie(await login(initialCredentials));
+    const configure = async trigger_commands => assert.equal((await authorized(cookie, '/api/settings', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trigger_commands, user_whitelist: [], group_whitelist: ['30003'], auto_reply_enabled: false }),
+    })).status, 200);
+    const stream = websocket(t, 'ws://127.0.0.1:3003/stream', { cookie });
+    const snapshot = waitForEvent(stream, packet => packet.type === 'snapshot');
+    await once(stream, 'open', { signal: AbortSignal.timeout(3000) });
+    await snapshot;
+    const adapter = websocket(t, 'ws://127.0.0.1:3004/onebot/v11/ws', {
+      authorization: `Bearer ${token}`, 'x-self-id': '10001', 'x-client-role': 'Universal',
+    });
+    const forwarded = [];
+    adapter.on('message', raw => {
+      const packet = JSON.parse(raw.toString());
+      if (!packet.action) return;
+      forwarded.push(packet);
+      adapter.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 1 }, echo: packet.echo }));
+    });
+    await once(adapter, 'open', { signal: AbortSignal.timeout(3000) });
+    let messageId = 81000;
+    const receive = async message => {
+      const payload = { self_id: 10001, post_type: 'message', message_type: 'group', group_id: 30003,
+        user_id: 20002, message_id: ++messageId, message };
+      const received = waitForEvent(stream, packet => packet.type === 'event' && packet.data.payload.message_id === payload.message_id);
+      adapter.send(JSON.stringify(payload));
+      return (await received).data;
+    };
+    const send = event => authorized(cookie, '/api/actions', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'send_group_msg', params: { group_id: '30003', message: 'reply' }, event_id: event.id }),
+    });
+    await configure(['/help']);
+    assert.equal((await send(await receive('/other hello'))).status, 403);
+    assert.equal((await send(await receive('/helper hello'))).status, 403);
+    const matchingEvent = await receive('  /help hello');
+    assert.equal((await send(matchingEvent)).status, 200);
+    await configure(['/changed']);
+    assert.equal((await send(matchingEvent)).status, 403, 'Changing the group wake word must take effect immediately.');
+    assert.equal(forwarded.length, 1);
+    assert.deepEqual(forwarded[0].params, { group_id: '30003', message: 'reply' });
+  });
+
+  await t.test('Private auto replies call only the selected local fixture and recheck current rules before sending', { timeout: 20000 }, async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'onebot-auto-reply-integration-'));
+    let releaseLateReply = null;
+    let lateRequestSeen;
+    const lateSeen = new Promise(resolve => { lateRequestSeen = resolve; });
+    const fixtureCalls = [];
+    const fixture = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      fixtureCalls.push({ path: req.url, authorization: req.headers.authorization, body: JSON.parse(body) });
+      if (fixtureCalls.at(-1).body.messages?.some(message => message.content.includes('hold-for-rule-change'))) {
+        releaseLateReply = () => {
+          releaseLateReply = null;
+          if (res.headersSent || res.writableEnded) return;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: 'late fixture response' } }] }));
+        };
+        lateRequestSeen();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[CQ:at,qq=999] fixture plain text' } }] }));
+    });
+    await new Promise((resolve, reject) => {
+      fixture.once('error', reject);
+      fixture.listen(0, '127.0.0.1', resolve);
+    });
+    const fixtureBase = `http://127.0.0.1:${fixture.address().port}`;
+    let child;
+    const testSockets = [];
+    t.after(async () => {
+      if (releaseLateReply) releaseLateReply();
+      for (const socket of testSockets) socket.terminate();
+      fixture.closeAllConnections();
+      fixture.close();
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+    child = await startServer(t, { SESSION_STORE_PATH: path.join(directory, 'sessions.json') }, { registerCleanup: false });
+    const cookie = sessionCookie(await login(initialCredentials));
+    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [], auto_reply_enabled: false };
+    const saveBotSettings = settings => authorized(cookie, '/api/settings', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings),
+    });
+    const noProvider = await saveBotSettings({ ...defaults, auto_reply_enabled: true });
+    assert.equal(noProvider.status, 400, 'Auto replies cannot be enabled without a locally configured active model.');
+
+    const providerSecret = 'local-fixture-secret-must-not-leak';
+    const providerPayload = { active_provider: 'fixture', active_model: 'fixture-model', providers: {
+      openai: { base_url: 'https://api.openai.com/v1', models: [] },
+      claude: { base_url: 'https://api.anthropic.com', models: [] },
+      compatible: { base_url: '', models: [] },
+      fixture: { preset_id: 'integration-fixture', name: 'Local test provider', protocol: 'openai', auth_type: 'bearer',
+        base_url: `${fixtureBase}/v1`, api_key: providerSecret, models: [{ id: 'fixture-model' }] },
+    } };
+    const providerSave = await authorized(cookie, '/api/providers', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(providerPayload),
+    });
+    assert.equal(providerSave.status, 200);
+    assert.equal(JSON.stringify(await providerSave.json()).includes(providerSecret), false);
+    const botSettings = { ...defaults, auto_reply_enabled: true, trigger_commands: ['/wake'], user_whitelist: ['20002'] };
+    assert.equal((await saveBotSettings(botSettings)).status, 200);
+
+    const stream = websocket(t, 'ws://127.0.0.1:3003/stream', { cookie });
+    testSockets.push(stream);
+    const snapshot = waitForEvent(stream, packet => packet.type === 'snapshot');
+    await once(stream, 'open', { signal: AbortSignal.timeout(3000) });
+    await snapshot;
+    const adapter = websocket(t, 'ws://127.0.0.1:3004/onebot/v11/ws', {
+      authorization: `Bearer ${token}`, 'x-self-id': '10001', 'x-client-role': 'Universal',
+    });
+    testSockets.push(adapter);
+    const sentPackets = [];
+    adapter.on('message', raw => {
+      const packet = JSON.parse(raw.toString());
+      if (!packet.action) return;
+      sentPackets.push(packet);
+      adapter.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 1 }, echo: packet.echo }));
+    });
+    await once(adapter, 'open', { signal: AbortSignal.timeout(3000) });
+    let messageId = 92000;
+    const receive = async (overrides = {}) => {
+      const payload = { self_id: '10001', post_type: 'message', message_type: 'private', user_id: '20002',
+        message_id: ++messageId, message: '/wake hello', ...overrides };
+      const received = waitForEvent(stream, packet => packet.type === 'event' && packet.data.payload.message_id === payload.message_id);
+      adapter.send(JSON.stringify(payload));
+      return (await received).data;
+    };
+    const waitForNoAdditionalProviderCall = async expected => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.equal(fixtureCalls.length, expected);
+    };
+    await receive({ message: '   ' });
+    await receive({ user_id: '20003' });
+    await receive({ message_type: 'group', group_id: '30003' });
+    await receive({ user_id: '20003', message: [{ type: 'image', data: { file: 'fixture-image' } }] });
+    await receive({ self_id: '99999', message: '[CQ:record,file=fixture-voice]' });
+    await receive({ post_type: 'message_sent', message: '[CQ:reply,id=1]echo' });
+    await receive({ message: [{ type: 'image' }] });
+    await waitForNoAdditionalProviderCall(0);
+
+    const expectedReply = waitForEvent(adapter, packet => packet.action === 'send_private_msg' && packet.params?.user_id === '20002');
+    await receive({ message: 'hello from whitelist without a wake word' });
+    const sent = await expectedReply;
+    assert.deepEqual(sent.params.message, [{ type: 'text', data: { text: '[CQ:at,qq=999] fixture plain text' } }],
+      'Provider output is sent as one text segment; CQ syntax must not become an executable segment.');
+    assert.equal(fixtureCalls.length, 1);
+    assert.equal(fixtureCalls[0].path, '/v1/chat/completions');
+    assert.equal(fixtureCalls[0].authorization, `Bearer ${providerSecret}`);
+    assert.deepEqual(fixtureCalls[0].body.messages, [{ role: 'user', content: 'hello from whitelist without a wake word' }]);
+
+    const mediaCases = [
+      { message: [{ type: 'reply', data: { id: 'secret-quote' } }, { type: 'text', data: { text: '引用后的问题' } }],
+        expected: '[引用消息，未读取被引用的内容]引用后的问题' },
+      { message: [{ type: 'reply', data: { id: 'secret-quote' } }], expected: '[引用消息，未读取被引用的内容]' },
+      { message: [{ type: 'image', data: { file: 'secret-file', url: 'https://example.test/secret' } }], expected: '[图片，未读取内容]' },
+      { message: [{ type: 'text', data: { text: '前文' } }, { type: 'image', data: { file: 'secret-file' } },
+        { type: 'text', data: { text: '后文' } }], expected: '前文[图片，未读取内容]后文' },
+      { message: [{ type: 'record', data: { file: 'secret-file' } }], expected: '[语音，未转写内容]' },
+      { message: [{ type: 'video', data: { file: 'secret-file' } }], expected: '[视频，未读取内容]' },
+      { message: [{ type: 'file', data: { file: 'secret-file' } }], expected: '[文件，未读取内容]' },
+      { message: [{ type: 'face', data: { id: '1' } }], expected: '[表情]' },
+      { message: [{ type: 'forward', data: { id: 'secret-forward' } }], expected: '[合并转发，未读取内容]' },
+      { message: [{ type: 'json', data: { data: '{"secret":true}' } }], expected: '[卡片，未读取内容]' },
+      { message: [{ type: 'custom_media', data: { file: 'secret-file' } }], expected: '[其他消息，未读取内容]' },
+      { message: '[CQ:reply,id=secret-quote][CQ:at,qq=10001]引用问题', expected: '[引用消息，未读取被引用的内容][提及用户]引用问题' },
+      { message: '[CQ:image,file=secret-file]', expected: '[图片，未读取内容]' },
+      { message: '[CQ:record,file=secret-file][CQ:video,file=secret-file][CQ:file,file=secret-file]',
+        expected: '[语音，未转写内容][视频，未读取内容][文件，未读取内容]' },
+    ].map((item, index) => ({ ...item, userId: String(20100 + index) }));
+    assert.equal((await saveBotSettings({ ...botSettings,
+      user_whitelist: [...botSettings.user_whitelist, ...mediaCases.map(item => item.userId)] })).status, 200);
+    for (const item of mediaCases) {
+      const completed = waitForEvent(stream, packet => packet.type === 'log' && packet.data.category === 'auto-reply'
+        && packet.data.level === 'success' && packet.data.details.user_id === item.userId);
+      const sentReply = waitForEvent(adapter, packet => packet.action === 'send_private_msg' && packet.params?.user_id === item.userId);
+      const event = await receive({ user_id: item.userId, message: item.message });
+      assert.deepEqual((await sentReply).params.message, [{ type: 'text', data: { text: '[CQ:at,qq=999] fixture plain text' } }]);
+      await completed;
+      assert.deepEqual(fixtureCalls.at(-1).body.messages, [{ role: 'user', content: item.expected }]);
+      // Replaying the same media event must not produce another model request.
+      const callCount = fixtureCalls.length;
+      await receive(event.payload);
+      await waitForNoAdditionalProviderCall(callCount);
+    }
+    const sentCount = sentPackets.length;
+    const providerCallCount = fixtureCalls.length;
+    assert.equal(sentCount, mediaCases.length + 1);
+
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await receive({ message: [{ type: 'reply', data: { id: 'secret-quote' } },
+      { type: 'text', data: { text: 'hold-for-rule-change' } }, { type: 'image', data: { file: 'secret-file' } }] });
+    await Promise.race([lateSeen, new Promise((_, reject) => setTimeout(() => reject(new Error('Local fixture did not receive delayed request.')), 3000))]);
+    assert.equal(fixtureCalls.length, providerCallCount + 1);
+    assert.equal((await saveBotSettings({ ...botSettings, user_whitelist: ['20003'] })).status, 200);
+    releaseLateReply();
+    releaseLateReply = null;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(sentPackets.length, sentCount, 'Changing the whitelist during media inference must block the stale response from sending.');
+
+    for (const pathname of ['/api/providers', '/api/logs']) {
+      const response = await authorized(cookie, pathname);
+      assert.equal(response.status, 200);
+      assert.equal((await response.text()).includes(providerSecret), false, 'Provider credentials must stay out of reads and logs.');
+    }
+    assert.equal(sentPackets.length, sentCount);
+
+    const adapterClosed = once(adapter, 'close');
+    adapter.close();
+    await adapterClosed;
+    const eventOnly = websocket(t, 'ws://127.0.0.1:3004/onebot/v11/ws', {
+      authorization: `Bearer ${token}`, 'x-self-id': '10001', 'x-client-role': 'Event',
+    });
+    testSockets.push(eventOnly);
+    await once(eventOnly, 'open', { signal: AbortSignal.timeout(3000) });
+    const eventOnlyPayload = { self_id: '10001', post_type: 'message', message_type: 'private', user_id: '20003',
+      message_id: ++messageId, message: '[CQ:image,file=secret-file]' };
+    const eventOnlyReceived = waitForEvent(stream, packet => packet.type === 'event' && packet.data.payload.message_id === eventOnlyPayload.message_id);
+    eventOnly.send(JSON.stringify(eventOnlyPayload));
+    await eventOnlyReceived;
+    await waitForNoAdditionalProviderCall(providerCallCount + 1);
   });
 
   await t.test('Provider configuration is authenticated, secret-safe and survives restart', { timeout: 15000 }, async t => {
@@ -1035,10 +1269,160 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
     if (process.platform !== 'win32') assert.equal((await fs.stat(providerFile)).mode & 0o777, 0o600);
   });
 
+  await t.test('Dynamic provider HTTP routes preserve complete drafts, enforce limits and never expose credentials', { timeout: 20000 }, async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'onebot-dynamic-provider-integration-'));
+    const requests = [];
+    const fixture = createServer((req, res) => {
+      requests.push({ path: req.url, authorization: req.headers.authorization, custom: req.headers['x-fixture-key'] });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'fixture-discovered', max_input_tokens: 32000 }] }));
+    });
+    await new Promise((resolve, reject) => {
+      fixture.once('error', reject);
+      fixture.listen(0, '127.0.0.1', resolve);
+    });
+    const fixtureBase = `http://127.0.0.1:${fixture.address().port}`;
+    const environment = { SESSION_STORE_PATH: path.join(directory, 'sessions.json') };
+    let child;
+    t.after(async () => {
+      if (child) await stopServer(child);
+      await new Promise(resolve => fixture.close(resolve));
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+    child = await startServer(t, environment);
+    let cookie = sessionCookie(await login(initialCredentials));
+    const send = (pathname, method, value) => authorized(cookie, pathname, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(value),
+    });
+    const read = async () => {
+      const response = await authorized(cookie, '/api/providers');
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return response.json();
+    };
+    const noCredentials = value => {
+      const content = JSON.stringify(value);
+      for (const secret of ['http-provider-secret', 'http-header-secret', 'http-access-secret', 'http-additional-secret', 'http-draft-secret']) {
+        assert.equal(content.includes(secret), false);
+      }
+      for (const provider of value.providers || []) {
+        assert.equal(Object.hasOwn(provider, 'api_key'), false);
+        assert.equal(Object.hasOwn(provider, 'secrets'), false);
+        assert.equal(Object.hasOwn(provider, 'additional_secrets'), false);
+      }
+    };
+    const payload = {
+      active_provider: 'dynamic_a', active_model: 'fixture-manual', providers: {
+        openai: { base_url: 'https://api.openai.com/v1', models: [] },
+        claude: { base_url: 'https://api.anthropic.com', models: [] },
+        compatible: { base_url: '', models: [] },
+        dynamic_a: {
+          preset_id: 'fixture-catalog-entry', name: 'Complete HTTP provider', protocol: 'openai-responses', auth_type: 'bearer',
+          base_url: fixtureBase + '/v2/responses', models_url: fixtureBase + '/v2/models?type=chat',
+          endpoint_is_full_url: true, protocol_detail: 'responses-http-fixture',
+          website_url: 'https://example.test/providers?source=fixture#docs', notes: 'Line one\nLine two',
+          region: 'us-east-1', api_version: '2024-10-21', template_values: { ACCOUNT_ID: 'fixture-account' },
+          api_key: 'http-provider-secret', secrets: { aws_access_key_id: 'http-access-secret', custom_headers: { 'X-Fixture-Key': 'http-header-secret' } },
+          additional_secrets: { GEMINI_API_KEY: 'http-additional-secret' }, models: [{ id: 'fixture-manual' }],
+        },
+        dynamic_b: { name: 'Separate account', protocol: 'account', auth_type: 'oauth', base_url: '', models: [] },
+      },
+    };
+    const initial = await send('/api/providers', 'PUT', payload);
+    assert.equal(initial.status, 200);
+    assert.equal(initial.headers.get('cache-control'), 'no-store');
+    const saved = await initial.json();
+    noCredentials(saved);
+    assert.equal(requests.length, 0, 'Saving and reading configuration must never discover models implicitly.');
+    const provider = saved.providers.find(item => item.id === 'dynamic_a');
+    for (const field of ['preset_id', 'name', 'protocol', 'auth_type', 'base_url', 'models_url', 'endpoint_is_full_url',
+      'protocol_detail', 'website_url', 'notes', 'region', 'api_version', 'template_values']) {
+      assert.deepEqual(provider[field], payload.providers.dynamic_a[field], field);
+    }
+    assert.equal(provider.api_key_configured, true);
+    assert.equal(provider.secrets_configured.custom_headers, true);
+    assert.equal(provider.secrets_configured.aws_access_key_id, true);
+    assert.deepEqual(provider.additional_secrets_configured, { GEMINI_API_KEY: true });
+    assert.deepEqual(await read(), saved);
+
+    const discovered = await send('/api/providers/models', 'POST', { provider: 'dynamic_a' });
+    assert.equal(discovered.status, 200);
+    const models = await discovered.json();
+    noCredentials(models);
+    assert.equal(models.provider, 'dynamic_a');
+    assert.equal(models.models[0].max_input_tokens, 32000);
+    assert.equal(models.models[0].context_window, null);
+    assert.deepEqual(requests[0], { path: '/v2/models?type=chat', authorization: 'Bearer http-provider-secret', custom: 'http-header-secret' });
+    for (const draft of [
+      { provider: 'dynamic_a', clear_api_key: true },
+      { provider: 'dynamic_a', models_url: 'https://other.example.test/models' },
+      { provider: 'dynamic_a', secrets: { custom_headers: { Host: 'other.example.test' } } },
+      { provider: 'dynamic_b' },
+    ]) {
+      const rejected = await send('/api/providers/models', 'POST', draft);
+      assert.equal(rejected.status, 400);
+      noCredentials(await rejected.json());
+    }
+    assert.equal(requests.length, 1, 'Invalid discovery drafts must fail before network access.');
+    assert.deepEqual(await read(), saved, 'Discovery drafts must not change saved secrets or models.');
+
+    const draft = await send('/api/providers/models', 'POST', { provider: 'unsaved_instance',
+      base_url: fixtureBase + '/v3', models_url: fixtureBase + '/v3/models?type=chat',
+      protocol: 'openai', auth_type: 'bearer', protocol_detail: 'unsaved-fixture', template_values: { ACCOUNT_ID: 'draft-account' },
+      api_key: 'http-draft-secret', secrets: { custom_headers: { 'X-Fixture-Key': 'http-header-secret' } },
+    });
+    assert.equal(draft.status, 200);
+    assert.equal((await draft.json()).provider, 'unsaved_instance');
+    assert.equal(requests[1].authorization, 'Bearer http-draft-secret');
+    assert.equal((await read()).providers.some(item => item.id === 'unsaved_instance'), false);
+
+    for (const [pathname, method] of [['/api/providers', 'PUT'], ['/api/providers/models', 'POST']]) {
+      const malformed = await authorized(cookie, pathname, { method, body: '{' });
+      assert.equal(malformed.status, 400);
+      noCredentials(await malformed.json());
+      const oversized = await authorized(cookie, pathname, { method, body: ' '.repeat(1024 * 1024) + '{}' });
+      assert.equal(oversized.status, 413);
+      assert.equal(oversized.headers.get('cache-control'), 'no-store');
+      noCredentials(await oversized.json());
+    }
+    const tooManyModels = structuredClone(payload);
+    tooManyModels.active_provider = null;
+    tooManyModels.active_model = null;
+    tooManyModels.providers.dynamic_a.models = Array.from({ length: 2000 }, (_, index) => ({ id: `http-a-${index}` }));
+    tooManyModels.providers.dynamic_b.models = Array.from({ length: 2000 }, (_, index) => ({ id: `http-b-${index}` }));
+    tooManyModels.providers.dynamic_c = { ...payload.providers.dynamic_b, models: [{ id: 'http-c-0' }] };
+    const overLimit = await send('/api/providers', 'PUT', tooManyModels);
+    assert.equal(overLimit.status, 400);
+    noCredentials(await overLimit.json());
+    const wrongIdType = await send('/api/providers', 'PUT', { ...payload, active_provider: ['dynamic_a'] });
+    assert.equal(wrongIdType.status, 400);
+    assert.deepEqual(await read(), saved, 'Malformed and oversized writes must leave the complete saved state intact.');
+
+    delete payload.providers.dynamic_a.api_key;
+    delete payload.providers.dynamic_a.secrets;
+    delete payload.providers.dynamic_a.additional_secrets;
+    payload.providers.dynamic_a.clear_secrets = ['custom_headers', 'GEMINI_API_KEY'];
+    delete payload.providers.dynamic_b;
+    const updated = await send('/api/providers', 'PUT', payload);
+    assert.equal(updated.status, 200);
+    const expected = await updated.json();
+    noCredentials(expected);
+    const cleared = expected.providers.find(item => item.id === 'dynamic_a');
+    assert.equal(cleared.api_key_configured, true, 'Omitted credentials keep the saved key.');
+    assert.equal(cleared.secrets_configured.aws_access_key_id, true);
+    assert.equal(cleared.secrets_configured.custom_headers, false);
+    assert.deepEqual(cleared.additional_secrets_configured, {});
+    assert.equal(expected.providers.some(item => item.id === 'dynamic_b'), false);
+    await stopServer(child);
+    child = await startServer(t, environment);
+    cookie = sessionCookie(await login(initialCredentials));
+    assert.deepEqual(await read(), expected);
+  });
+
   await t.test('Reply events remain bound to WS and HTTP source accounts and whitelist dimensions', { timeout: 15000 }, async t => {
     await startServer(t);
     const cookie = sessionCookie(await login(initialCredentials));
-    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [] };
+    const defaults = { trigger_commands: [], user_whitelist: [], group_whitelist: [], auto_reply_enabled: false };
     const configure = async settings => assert.equal((await authorized(cookie, '/api/settings', {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings),
     })).status, 200);
@@ -1114,24 +1498,27 @@ test('Administrator login and OneBot integration', { timeout: 60000 }, async t =
     let response = await authorized(cookie, '/api/system/version');
     assert.equal(response.status, 200);
     let value = await response.json();
-    assert.equal(value.current_version, require('../package.json').version);
+    const currentVersion = require('../package.json').version;
+    const [major, minor, patch] = currentVersion.split('.').map(Number);
+    const nextVersion = `${major}.${minor}.${patch + 1}`;
+    assert.equal(value.current_version, currentVersion);
     assert.equal(value.updater.connected, false);
     assert.equal(value.updater.settings.auto_update, false);
     response = await authorized(cookie, '/api/system/update-settings', { method: 'PUT', body: JSON.stringify({ auto_update: true, interval_minutes: 60 }) });
     assert.equal(response.status, 503);
     await fs.writeFile(path.join(directory, 'updates', 'status.json'), JSON.stringify({ heartbeat_at: new Date().toISOString(), phase: 'idle' }), { mode: 0o600 });
-    await fs.writeFile(path.join(directory, 'updates', 'release.json'), JSON.stringify({ latest: { version: '0.0.2', tag: 'v0.0.2' }, checked_at: new Date().toISOString() }), { mode: 0o600 });
+    await fs.writeFile(path.join(directory, 'updates', 'release.json'), JSON.stringify({ latest: { version: nextVersion, tag: `v${nextVersion}` }, checked_at: new Date().toISOString() }), { mode: 0o600 });
     response = await authorized(cookie, '/api/system/update-settings', { method: 'PUT', body: JSON.stringify({ auto_update: true, interval_minutes: 15 }) });
     assert.equal(response.status, 200);
     value = await response.json(); assert.equal(value.updater.settings.auto_update, true);
-    for (const body of [{ version: '0.0.0' }, { version: '0.0.2;exit' }, { version: '0.0.2', command: 'docker stop anything' }]) {
+    for (const body of [{ version: '0.0.0' }, { version: `${nextVersion};exit` }, { version: nextVersion, command: 'docker stop anything' }]) {
       response = await authorized(cookie, '/api/system/update', { method: 'POST', body: JSON.stringify(body) });
       assert.ok([400, 409].includes(response.status));
     }
-    const queued = await Promise.all([1, 2].map(() => authorized(cookie, '/api/system/update', { method: 'POST', body: JSON.stringify({ version: '0.0.2' }) })));
+    const queued = await Promise.all([1, 2].map(() => authorized(cookie, '/api/system/update', { method: 'POST', body: JSON.stringify({ version: nextVersion }) })));
     assert.deepEqual(queued.map(r => r.status).sort(), [202, 409]);
     const request = JSON.parse(await fs.readFile(path.join(directory, 'updates', 'request.json'), 'utf8'));
-    assert.equal(request.version, '0.0.2');
+    assert.equal(request.version, nextVersion);
     assert.deepEqual(Object.keys(request).sort(), ['id', 'requested_at', 'version']);
     if (process.platform !== 'win32') assert.equal((await fs.stat(path.join(directory, 'updates', 'request.json'))).mode & 0o777, 0o600);
   });
